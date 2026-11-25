@@ -1,0 +1,14 @@
+[Unit]
+Description=Initialize Bolide user-manager lifecycle policy
+Wants=mce.service
+After=local-fs.target dbus.service systemd-logind.service systemd-user-sessions.service mce.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-user-lifecyclectl initialize
+RemainAfterExit=yes
+TimeoutStartSec=480
+
+[Install]
+WantedBy=multi-user.target

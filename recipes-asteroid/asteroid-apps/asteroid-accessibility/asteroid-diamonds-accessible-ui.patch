@@ -1,0 +1,50 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Apply shared UI scaling to Diamonds text
+
+Decorative board sizing remains unchanged; score, tile, and result text uses
+the persisted scale and selected font.
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/Game.qml | 21 +++++++++++++--------
+
+diff --git a/src/Game.qml b/src/Game.qml
+--- a/src/Game.qml
++++ b/src/Game.qml
+@@ -5,1 +5,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -331,1 +332,2 @@
+-                    font.pixelSize: 20
++                    font.family: UiScale.fontFamily
++                    font.pixelSize: UiScale.textPx(20)
+@@ -343,1 +345,2 @@
+-                    font.pixelSize: 12
++                    font.family: UiScale.fontFamily
++                    font.pixelSize: UiScale.textPx(12)
+@@ -364,1 +367,2 @@
+-                    font.pixelSize: 20
++                    font.family: UiScale.fontFamily
++                    font.pixelSize: UiScale.textPx(20)
+@@ -376,1 +380,2 @@
+-                    font.pixelSize: 12
++                    font.family: UiScale.fontFamily
++                    font.pixelSize: UiScale.textPx(12)
+@@ -472,4 +477,4 @@
+-                            font.pixelSize: val <= 9    ? height*0.7 :
+-                                            val <= 99   ? height*0.6 :
+-                                            val <= 999  ? height*0.5 :
+-                                                        height*0.4
++                            font.family: UiScale.fontFamily
++                            font.pixelSize: UiScale.textPx(val <= 9 ? height*0.7 :
++                                                          val <= 99 ? height*0.6 :
++                                                          val <= 999 ? height*0.5 : height*0.4)
+@@ -582,1 +587,1 @@
+-            font.pixelSize: Dims.l(10)
++            font.pixelSize: UiScale.textPx(Dims.l(10))
+@@ -587,1 +592,2 @@
+-                font.pixelSize: Dims.l(8)
++                font.family: UiScale.fontFamily
++                font.pixelSize: UiScale.textPx(Dims.l(8))

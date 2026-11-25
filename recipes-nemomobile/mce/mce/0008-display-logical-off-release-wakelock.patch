@@ -1,0 +1,35 @@
+From: BolideOS maintainers
+Date: Thu, 20 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Release display wakelock after any completed off transition
+
+Logical-off transitions can bypass the physical late-suspend path, while
+resident-compositor transitions can remain in early suspend. Release MCE's
+timed display-on wakelock from the common completion function whenever the
+new display state no longer needs panel power. Explicitly unlock the prior
+indefinite hold before installing the short timed transition delay, because
+the Beluga kernel does not convert an active named hold to timed ownership.
+
+Upstream-Status: Inappropriate [device-specific sleep policy]
+---
+ modules/display.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/modules/display.c
++++ b/modules/display.c
+@@ -8486,6 +8486,7 @@
+         mdy_stm_acquire_wakelockd = false;
+ #ifdef ENABLE_WAKELOCKS
+         mce_log(LL_INFO, "wakelock released");
++        wakelock_unlock("mce_display_on");
+         wakelock_lock("mce_display_on", MCE_DISPLAY_STM_SUSPEND_DELAY_NS);
+ #endif
+     }
+@@ -8565,6 +8565,8 @@
+     // do post-transition actions
+     display_state_t prev = mdy_stm_curr;
+     mdy_stm_curr = mdy_stm_next;
++    if( !mdy_stm_display_state_needs_power(mdy_stm_curr) )
++        mdy_stm_release_wakelock();
+     mdy_display_state_enter(prev, mdy_stm_curr);
+ }
+ 

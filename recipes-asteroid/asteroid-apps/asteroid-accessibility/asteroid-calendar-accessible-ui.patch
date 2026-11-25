@@ -1,0 +1,45 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Apply shared UI scaling to calendar text
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/main.qml | 21 +++++++++++----------
+
+diff --git a/src/main.qml b/src/main.qml
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -23,1 +23,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -156,1 +157,1 @@
+-                        font.pixelSize: parent.height / 2
++                        font.pixelSize: UiScale.textPx(parent.height / 2)
+@@ -173,1 +174,1 @@
+-                            font.pixelSize: parent.height / 2.8
++                            font.pixelSize: UiScale.textPx(parent.height / 2.8)
+@@ -190,1 +191,1 @@
+-                        font.pixelSize: parent.height / 2
++                        font.pixelSize: UiScale.textPx(parent.height / 2)
+@@ -285,1 +286,1 @@
+-                            pixelSize: parent.height/5
++                            pixelSize: UiScale.textPx(parent.height/5)
+@@ -303,1 +304,1 @@
+-                            pixelSize: parent.height/3.2
++                            pixelSize: UiScale.textPx(parent.height/3.2)
+@@ -386,1 +387,1 @@
+-                                    pixelSize: parent.height/1.6
++                                    pixelSize: UiScale.textPx(parent.height/1.6)
+@@ -424,1 +425,1 @@
+-                                    pixelSize: parent.height / 2.4
++                                    pixelSize: UiScale.textPx(parent.height / 2.4)
+@@ -449,1 +450,1 @@
+-                                    pixelSize: parent.height / 9
++                                    pixelSize: UiScale.textPx(parent.height / 9)
+@@ -491,1 +492,1 @@
+-                    pixelSize: parent.height / 16
++                    pixelSize: UiScale.textPx(parent.height / 16)
+@@ -526,1 +527,1 @@
+-                    font.pixelSize: height / 2.2
++                    font.pixelSize: UiScale.textPx(height / 2.2)

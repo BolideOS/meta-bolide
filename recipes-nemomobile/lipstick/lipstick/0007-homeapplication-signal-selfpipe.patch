@@ -1,0 +1,383 @@
+Subject: [PATCH] lipstick: deliver shutdown signals through a self-pipe
+
+Upstream-Status: Pending
+
+diff --git i/src/homeapplication.cpp w/src/homeapplication.cpp
+index f9e9be5a..34c35a82 100644
+--- i/src/homeapplication.cpp
++++ w/src/homeapplication.cpp
+@@ -48,10 +48,10 @@
+ #include "connectionselector.h"
+ #include "screenshotservice.h"
+ #include "screenshotserviceadaptor.h"
++#include "unixsignalnotifier.h"
+ 
+ void HomeApplication::quitSignalHandler(int)
+ {
+-    qApp->quit();
+ }
+ 
+ static void registerDBusObject(QDBusConnection &bus, const char *path, QObject *object)
+@@ -65,10 +65,20 @@ HomeApplication::HomeApplication(int &argc, char **argv, const QString &qmlPath)
+     : QGuiApplication(argc, argv)
+     , _mainWindowInstance(0)
+     , _qmlPath(qmlPath)
+-    , originalSigIntHandler(signal(SIGINT, quitSignalHandler))
+-    , originalSigTermHandler(signal(SIGTERM, quitSignalHandler))
++    , originalSigIntHandler(SIG_DFL)
++    , originalSigTermHandler(SIG_DFL)
+     , homeReadySent(false)
+ {
++    UnixSignalNotifier *unixSignals = new UnixSignalNotifier(this);
++    if (!unixSignals->valid()) {
++        qFatal("Failed to initialize HomeApplication shutdown signals: %s",
++               qPrintable(unixSignals->error()));
++    }
++    originalSigIntHandler = unixSignals->previousSigIntHandler();
++    originalSigTermHandler = unixSignals->previousSigTermHandler();
++    connect(unixSignals, SIGNAL(shutdownRequested()),
++            qApp, SLOT(quit()));
++
+     QTranslator *engineeringEnglish = new QTranslator(this);
+     engineeringEnglish->load("lipstick_eng_en", "/usr/share/translations");
+     installTranslator(engineeringEnglish);
+@@ -151,8 +161,13 @@ HomeApplication *HomeApplication::instance()
+ 
+ void HomeApplication::restoreSignalHandlers()
+ {
+-    signal(SIGINT, originalSigIntHandler);
+-    signal(SIGTERM, originalSigTermHandler);
++    if (UnixSignalNotifier *unixSignals =
++            findChild<UnixSignalNotifier *>()) {
++        unixSignals->close();
++    } else {
++        signal(SIGINT, originalSigIntHandler);
++        signal(SIGTERM, originalSigTermHandler);
++    }
+ }
+ 
+ void HomeApplication::sendHomeReadySignalIfNotAlreadySent()
+diff --git i/src/src.pro w/src/src.pro
+index 82867ad5..6cc96920 100644
+--- i/src/src.pro
++++ w/src/src.pro
+@@ -68,6 +68,7 @@ dbus_policy.path = /etc/dbus-1/system.d
+ HEADERS += \
+     $$PUBLICHEADERS \
+     3rdparty/synchronizelists.h \
++    unixsignalnotifier.h \
+     notifications/notificationmanageradaptor.h \
+     notifications/categorydefinitionstore.h \
+     notifications/batterynotifier.h \
+@@ -96,6 +97,7 @@ HEADERS += \
+ 
+ SOURCES += \
+     homeapplication.cpp \
++    unixsignalnotifier.cpp \
+     homewindow.cpp \
+     lipsticksettings.cpp \
+     lipstickqmlpath.cpp \
+diff --git i/src/unixsignalnotifier.cpp w/src/unixsignalnotifier.cpp
+new file mode 100644
+index 00000000..72e55a97
+--- /dev/null
++++ w/src/unixsignalnotifier.cpp
+@@ -0,0 +1,138 @@
++#include "unixsignalnotifier.h"
++
++#include <QSocketNotifier>
++
++#include <cerrno>
++#include <csignal>
++#include <cstring>
++#include <fcntl.h>
++#include <unistd.h>
++
++namespace {
++
++volatile sig_atomic_t gSignalWriteFd = -1;
++struct sigaction gPreviousTerm;
++struct sigaction gPreviousInt;
++
++void unixSignalHandler(int)
++{
++    const int savedErrno = errno;
++    const int fd = static_cast<int>(gSignalWriteFd);
++    if (fd < 0) {
++        errno = savedErrno;
++        return;
++    }
++    const char byte = 1;
++    ssize_t written;
++    do {
++        written = ::write(fd, &byte, 1);
++    } while (written < 0 && errno == EINTR);
++    // EAGAIN means the pipe already contains at least one queued shutdown.
++    errno = savedErrno;
++}
++
++}
++
++UnixSignalNotifier::UnixSignalNotifier(QObject *parent)
++    : QObject(parent)
++    , m_readFd(-1)
++    , m_writeFd(-1)
++    , m_installed(false)
++    , m_notifier(0)
++{
++    int fds[2] = {-1, -1};
++    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
++        m_error = QString::fromLocal8Bit(std::strerror(errno));
++        return;
++    }
++    m_readFd = fds[0];
++    m_writeFd = fds[1];
++    gSignalWriteFd = static_cast<sig_atomic_t>(m_writeFd);
++    if (!installHandlers()) {
++        close();
++        return;
++    }
++
++    m_notifier = new QSocketNotifier(
++        static_cast<qintptr>(m_readFd),
++        QSocketNotifier::Read,
++        this);
++    connect(m_notifier, SIGNAL(activated(int)),
++            this, SLOT(drain()));
++}
++
++UnixSignalNotifier::~UnixSignalNotifier()
++{
++    close();
++}
++
++bool UnixSignalNotifier::valid() const
++{
++    return m_installed && m_readFd >= 0 && m_writeFd >= 0
++        && m_error.isEmpty();
++}
++
++QString UnixSignalNotifier::error() const
++{
++    return m_error;
++}
++
++sighandler_t UnixSignalNotifier::previousSigIntHandler() const
++{
++    return gPreviousInt.sa_handler;
++}
++
++sighandler_t UnixSignalNotifier::previousSigTermHandler() const
++{
++    return gPreviousTerm.sa_handler;
++}
++
++void UnixSignalNotifier::close()
++{
++    if (m_installed) {
++        m_installed = false;
++        ::sigaction(SIGTERM, &gPreviousTerm, 0);
++        ::sigaction(SIGINT, &gPreviousInt, 0);
++    }
++    gSignalWriteFd = -1;
++    delete m_notifier;
++    m_notifier = 0;
++    if (m_readFd >= 0) {
++        ::close(m_readFd);
++        m_readFd = -1;
++    }
++    if (m_writeFd >= 0) {
++        ::close(m_writeFd);
++        m_writeFd = -1;
++    }
++}
++
++void UnixSignalNotifier::drain()
++{
++    char buffer[64];
++    while (::read(m_readFd, buffer, sizeof(buffer)) > 0) {
++    }
++    emit shutdownRequested();
++}
++
++bool UnixSignalNotifier::installHandlers()
++{
++    struct sigaction action;
++    std::memset(&action, 0, sizeof(action));
++    action.sa_handler = unixSignalHandler;
++    ::sigemptyset(&action.sa_mask);
++    action.sa_flags = SA_RESTART;
++    if (::sigaction(SIGTERM, &action, &gPreviousTerm) != 0) {
++        m_error = QStringLiteral("failed to install SIGTERM handler: ")
++            + QString::fromLocal8Bit(std::strerror(errno));
++        return false;
++    }
++    if (::sigaction(SIGINT, &action, &gPreviousInt) != 0) {
++        m_error = QStringLiteral("failed to install SIGINT handler: ")
++            + QString::fromLocal8Bit(std::strerror(errno));
++        ::sigaction(SIGTERM, &gPreviousTerm, 0);
++        return false;
++    }
++    m_installed = true;
++    return true;
++}
+diff --git i/src/unixsignalnotifier.h w/src/unixsignalnotifier.h
+new file mode 100644
+index 00000000..fbb95a1a
+--- /dev/null
++++ w/src/unixsignalnotifier.h
+@@ -0,0 +1,40 @@
++#ifndef UNIXSIGNALNOTIFIER_H
++#define UNIXSIGNALNOTIFIER_H
++
++#include <QObject>
++#include <QString>
++#include <signal.h>
++
++class QSocketNotifier;
++
++class UnixSignalNotifier : public QObject
++{
++    Q_OBJECT
++
++public:
++    explicit UnixSignalNotifier(QObject *parent = 0);
++    ~UnixSignalNotifier();
++
++    bool valid() const;
++    QString error() const;
++    sighandler_t previousSigIntHandler() const;
++    sighandler_t previousSigTermHandler() const;
++    void close();
++
++signals:
++    void shutdownRequested();
++
++private slots:
++    void drain();
++
++private:
++    bool installHandlers();
++
++    int m_readFd;
++    int m_writeFd;
++    bool m_installed;
++    QString m_error;
++    QSocketNotifier *m_notifier;
++};
++
++#endif
+diff --git i/tests/tests.pro w/tests/tests.pro
+index 17712fce..0f5c6e3e 100644
+--- i/tests/tests.pro
++++ w/tests/tests.pro
+@@ -2,6 +2,7 @@ TEMPLATE = subdirs
+ SUBDIRS = \
+           ut_categorydefinitionstore \
+           ut_closeeventeater \
++          ut_unixsignalnotifier \
+           ut_devicelock \
+           ut_diskspacenotifier \
+           ut_launchermodel \
+diff --git i/tests/ut_unixsignalnotifier/ut_unixsignalnotifier.cpp w/tests/ut_unixsignalnotifier/ut_unixsignalnotifier.cpp
+new file mode 100644
+index 00000000..e77f719c
+--- /dev/null
++++ w/tests/ut_unixsignalnotifier/ut_unixsignalnotifier.cpp
+@@ -0,0 +1,76 @@
++#include <QtTest>
++
++#include <signal.h>
++
++#include "unixsignalnotifier.h"
++
++class TestUnixSignalNotifier : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void deliversBeforeAndDuringEventLoop_data();
++    void deliversBeforeAndDuringEventLoop();
++};
++
++void TestUnixSignalNotifier::deliversBeforeAndDuringEventLoop_data()
++{
++    QTest::addColumn<int>("signalNumber");
++    QTest::addColumn<bool>("sendBeforeExec");
++
++    QTest::newRow("SIGTERM-before-exec")
++        << static_cast<int>(SIGTERM) << true;
++    QTest::newRow("SIGTERM-in-event-loop")
++        << static_cast<int>(SIGTERM) << false;
++    QTest::newRow("SIGINT-before-exec")
++        << static_cast<int>(SIGINT) << true;
++    QTest::newRow("SIGINT-in-event-loop")
++        << static_cast<int>(SIGINT) << false;
++}
++
++void TestUnixSignalNotifier::deliversBeforeAndDuringEventLoop()
++{
++    QFETCH(int, signalNumber);
++    QFETCH(bool, sendBeforeExec);
++
++    UnixSignalNotifier notifier;
++    QVERIFY2(notifier.valid(), qPrintable(notifier.error()));
++    QSignalSpy requests(
++        &notifier, SIGNAL(shutdownRequested()));
++    QVERIFY(requests.isValid());
++
++    QObject::connect(
++        &notifier, SIGNAL(shutdownRequested()),
++        QCoreApplication::instance(), SLOT(quit()));
++
++    int sendResult = 0;
++    if (sendBeforeExec)
++        sendResult = ::raise(signalNumber);
++
++    QTimer send;
++    send.setSingleShot(true);
++    if (!sendBeforeExec) {
++        QObject::connect(&send, &QTimer::timeout, [&]() {
++            sendResult = ::raise(signalNumber);
++        });
++        send.start(0);
++    }
++
++    QTimer safety;
++    safety.setSingleShot(true);
++    QObject::connect(&safety, &QTimer::timeout, []() {
++        QCoreApplication::exit(91);
++    });
++    safety.start(1000);
++
++    const int exitCode = QCoreApplication::exec();
++    safety.stop();
++
++    QCOMPARE(sendResult, 0);
++    QCOMPARE(exitCode, 0);
++    QCOMPARE(requests.count(), 1);
++}
++
++QTEST_MAIN(TestUnixSignalNotifier)
++
++#include "ut_unixsignalnotifier.moc"
+diff --git i/tests/ut_unixsignalnotifier/ut_unixsignalnotifier.pro w/tests/ut_unixsignalnotifier/ut_unixsignalnotifier.pro
+new file mode 100644
+index 00000000..4bd95655
+--- /dev/null
++++ w/tests/ut_unixsignalnotifier/ut_unixsignalnotifier.pro
+@@ -0,0 +1,14 @@
++QT += core testlib
++CONFIG += console c++11
++CONFIG -= app_bundle
++TARGET = ut_unixsignalnotifier
++TEMPLATE = app
++INCLUDEPATH += $$PWD/../../src
++DEPENDPATH += $$PWD/../../src
++
++SOURCES += \
++    ut_unixsignalnotifier.cpp \
++    $$PWD/../../src/unixsignalnotifier.cpp
++
++HEADERS += \
++    $$PWD/../../src/unixsignalnotifier.h

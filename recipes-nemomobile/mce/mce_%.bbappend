@@ -10,7 +10,10 @@
 #  - doubletap, packagekit, fingerprint, buttonbacklight (not applicable)
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/mce:"
-SRC_URI:append = " file://builtin-gconf.values"
+SRC_URI:append = " \
+    file://builtin-gconf.values \
+    file://0008-display-logical-off-release-wakelock.patch \
+"
 
 do_install:append() {
     install -m 0644 ${UNPACKDIR}/builtin-gconf.values ${D}${localstatedir}/lib/mce/

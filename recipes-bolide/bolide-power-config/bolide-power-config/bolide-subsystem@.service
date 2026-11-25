@@ -1,0 +1,13 @@
+[Unit]
+Description=Bolide %I subsystem
+After=dbus.service bolide-hardware@%i.service
+Requires=bolide-hardware@%i.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-subsystemctl start %i
+ExecStop=/usr/libexec/bolide-subsystemctl stop-unit %i
+RemainAfterExit=yes
+TimeoutStartSec=120
+TimeoutStopSec=60

@@ -1,13 +1,15 @@
 [Unit]
-Description=Release mce_mux wakelock when display is off (enables suspend)
-After=mce.service dbus.service
-Requires=dbus.service
+Description=BolideOS suspend/compositor initialization
+After=dbus.service mce.service bolide-powerd.service bolide-user-lifecycle-init.service bolide-user-warm.service
+Requires=dbus.service bolide-user-lifecycle-init.service bolide-user-warm.service
+Wants=mce.service bolide-powerd.service
+Conflicts=shutdown.target
 
 [Service]
-Type=simple
+Type=oneshot
 ExecStart=/usr/libexec/bolide-suspend-helper
-Restart=always
-RestartSec=3
+RemainAfterExit=yes
+TimeoutStartSec=60
 
 [Install]
 WantedBy=multi-user.target

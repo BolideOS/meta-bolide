@@ -93,18 +93,8 @@ for f in /sys/class/bluetooth/hci*/idle_timeout; do
     echo 3000 > "$f" 2>/dev/null
 done
 
-# --- Modem subsystem: shut down entirely (no LTE on this watch) ---
-# The modem PIL firmware loads at boot and causes periodic wakeups even
-# with ofono masked. Find the modem subsystem and request shutdown.
-for d in /sys/bus/msm_subsys/devices/subsys*; do
-    if [ -f "$d/name" ] && [ "$(cat "$d/name" 2>/dev/null)" = "modem" ]; then
-        if [ -f "$d/shutdown" ]; then
-            echo 1 > "$d/shutdown" 2>/dev/null
-            echo "power-optimize: modem subsystem shut down"
-        fi
-        break
-    fi
-done
+# Modem PIL ownership is demand-controlled by bolide-hardware@modem.service.
+# This boot helper must not race that transaction with a direct shutdown write.
 
 # --- USB autosuspend ---
 # [DISABLED]: This forcibly unbinds ADB and kills USB connectivity
@@ -175,20 +165,5 @@ for f in /sys/class/devfreq/*/governor; do
     echo "powersave" > "$f" 2>/dev/null
 done
 
-# --- Mask services that can't be masked at image build time ---
-for svc in iptables.service systemd-networkd.service systemd-resolved.service \
-           systemd-networkd-wait-online.service systemd-networkd.socket; do
-    if [ ! -L "/etc/systemd/system/$svc" ]; then
-        ln -sf /dev/null "/etc/systemd/system/$svc" 2>/dev/null
-        systemctl stop "$svc" 2>/dev/null
-    fi
-done
-
-# --- Stop and disable any running timers we don't need ---
-for timer in systemd-tmpfiles-clean.timer logrotate.timer; do
-    systemctl stop "$timer" 2>/dev/null
-    systemctl disable "$timer" 2>/dev/null
-done
-
 # --- Reduce systemd runtime journal size ---
-journalctl --vacuum-size=4M 2>/dev/null
+journalctl --vacuum-size=8M 2>/dev/null

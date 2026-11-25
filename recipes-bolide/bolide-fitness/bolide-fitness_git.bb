@@ -13,6 +13,6 @@ require ../bolide-app.inc
 inherit pkgconfig
 
 DEPENDS += "nemo-qml-plugin-dbus qtdeclarative"
-RDEPENDS:${PN} += "nemo-qml-plugin-dbus bolide-powerd"
+RDEPENDS:${PN} += "nemo-qml-plugin-dbus bolide-powerd bolide-ui"
 
 FILES:${PN} += "${libdir}/qt5/qml/BolideMetrics/"

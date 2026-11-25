@@ -1,0 +1,36 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Apply shared UI scaling to weather text
+
+The temperature direction arrows remain visual indicators at their original
+geometry; all readable labels and values use the persisted scale.
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/main.qml | 13 +++++++------
+
+diff --git a/src/main.qml b/src/main.qml
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -20,1 +20,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -129,1 +130,1 @@
+-                pixelSize: cityCount.length > 16 ? Dims.l(8.4) : cityCount.length > 14 ? Dims.l(9) : Dims.l(10)
++                pixelSize: UiScale.textPx(cityCount.length > 16 ? Dims.l(8.4) : cityCount.length > 14 ? Dims.l(9) : Dims.l(10))
+@@ -167,1 +168,1 @@
+-                        pixelSize: Dims.l(10)
++                        pixelSize: UiScale.textPx(Dims.l(10))
+@@ -195,1 +196,1 @@
+-                            pixelSize: width/2
++                            pixelSize: UiScale.textPx(width/2)
+@@ -209,1 +210,1 @@
+-                                pixelSize: Dims.w(5)
++                                pixelSize: UiScale.textPx(Dims.w(5))
+@@ -254,1 +255,1 @@
+-                            pixelSize: width/2
++                            pixelSize: UiScale.textPx(width/2)
+@@ -268,1 +269,1 @@
+-                                pixelSize: Dims.w(5)
++                                pixelSize: UiScale.textPx(Dims.w(5))

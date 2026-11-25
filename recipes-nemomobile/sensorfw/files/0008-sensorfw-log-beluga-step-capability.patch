@@ -1,0 +1,382 @@
+From 0000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Mon, 24 Nov 2026 23:23:30 -0800
+Subject: [PATCH] sensorfw: trace selected Beluga step setup
+
+Add an opt-in, default-off Binder diagnostic for the selected non-wakeup
+step counter. Preserve capability evidence and capture the actual
+pre-ACTIVATE BATCH and ACTIVATE decoded outcomes plus exact first receive/
+dispatch evidence without adding transactions, clients, timers, or behavior.
+
+Upstream-Status: Pending [isolated BolideOS diagnostic]
+---
+
+diff --git a/core/hybrisadaptor.cpp b/core/hybrisadaptor.cpp
+--- a/core/hybrisadaptor.cpp
++++ b/core/hybrisadaptor.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include "hybrisadaptor.h"
+ #include "deviceadaptor.h"
++#include "config.h"
+ 
+ #include <QDebug>
+ #include <QCoreApplication>
+@@ -114,6 +115,23 @@
+     return buf;
+ }
+ 
++#ifdef USE_BINDER
++static const char *
++sensorInterfaceVersion(SENSOR_INTERFACE interface)
++{
++    switch (interface) {
++    case SENSOR_INTERFACE_2_1:
++        return "2.1";
++    case SENSOR_INTERFACE_2_0:
++        return "2.0";
++    case SENSOR_INTERFACE_1_0:
++        return "1.0";
++    default:
++        return "unavailable";
++    }
++}
++#endif
++
+ static void ObtainTemporaryWakeLock()
+ {
+     static bool triedToOpen = false;
+@@ -178,11 +196,20 @@
+     , m_serviceManager(NULL)
+     , m_sensorInterfaceEnum(SENSOR_INTERFACE_COUNT)
+     , m_sensorCallback(NULL)
++    , m_sensorArray(NULL)
++    , m_stepDiagnosticsEnabled(
++        SensorFrameworkConfig::configuration()->value<bool>(
++            "stepcounter/binder_diagnostics", false))
++    , m_stepDiagnosticsHandle(-1)
++    , m_stepBatchReported(false)
++    , m_stepActivateReported(false)
++    , m_stepEventReceivedReported(false)
++    , m_stepEventDispatchedReported(false)
+ #else
+     , m_halModule(NULL)
+     , m_halDevice(NULL)
+-#endif
+     , m_sensorArray(NULL)
++#endif
+     , m_eventReaderTid(0)
+     , m_sensorCount(0)
+     , m_sensorState(NULL)
+@@ -298,6 +325,14 @@
+ 
+ void HybrisManager::initManager()
+ {
++#ifdef USE_BINDER
++    m_stepDiagnosticsHandle = -1;
++    m_stepBatchReported = false;
++    m_stepActivateReported = false;
++    m_stepEventReceivedReported = false;
++    m_stepEventDispatchedReported = false;
++#endif
++
+     /* Initialize sensor data forwarding pipe */
+     initEventPipe();
+ 
+@@ -349,6 +384,30 @@
+             << "name:" << (m_sensorArray[i].name ?: "n/a");
+ #endif
+ 
++#ifdef USE_BINDER
++        if (m_stepDiagnosticsEnabled &&
++            use && m_sensorArray[i].type == SENSOR_TYPE_STEP_COUNTER) {
++            const uint32_t flags = m_sensorArray[i].flags;
++            m_stepDiagnosticsHandle = m_sensorArray[i].handle;
++            sensordLogW(
++                "BELUGA_STEP_CAP interface=%s handle=%d type=%d selected=1 "
++                "wake=%u flags=0x%x reporting=0x%x min_delay_us=%d "
++                "max_delay_us=%d fifo_reserved=%u fifo_max=%u",
++                sensorInterfaceVersion(m_sensorInterfaceEnum),
++                m_sensorArray[i].handle,
++                m_sensorArray[i].type,
++                static_cast<unsigned>(
++                    (flags & SENSOR_FLAG_WAKE_UP) != 0),
++                static_cast<unsigned>(flags),
++                static_cast<unsigned>(
++                    flags & SENSOR_FLAG_MASK_REPORTING_MODE),
++                m_sensorArray[i].minDelay,
++                m_sensorArray[i].maxDelay,
++                m_sensorArray[i].fifoReservedEventCount,
++                m_sensorArray[i].fifoMaxEventCount);
++        }
++#endif
++
+         if (use) {
+             // min/max delay in hal is specified in [us]
+             int minDelay_us = m_sensorArray[i].minDelay;
+@@ -891,11 +950,29 @@
+ 
+ void HybrisManager::processSample(const sensors_event_t& data)
+ {
++    int dispatched = 0;
+     foreach (HybrisAdaptor *adaptor, m_registeredAdaptors.values(data.type)) {
+         if (adaptor->isRunning()) {
+             adaptor->processSample(data);
++            dispatched++;
+         }
+     }
++#ifdef USE_BINDER
++    if (m_stepDiagnosticsEnabled &&
++        !m_stepEventDispatchedReported &&
++        data.type == SENSOR_TYPE_STEP_COUNTER &&
++        data.sensor == m_stepDiagnosticsHandle) {
++        sensordLogW(
++            "BELUGA_STEP_EVENT phase=dispatch interface=%s handle=%d "
++            "type=%d running_adaptors=%d timestamp_ns=%lld",
++            sensorInterfaceVersion(m_sensorInterfaceEnum),
++            data.sensor,
++            data.type,
++            dispatched,
++            static_cast<long long>(data.timestamp));
++        m_stepEventDispatchedReported = true;
++    }
++#endif
+ }
+ 
+ void HybrisManager::registerAdaptor(HybrisAdaptor *adaptor)
+@@ -1019,7 +1096,8 @@
+     return delay_us;
+ }
+ 
+-bool HybrisManager::setDelay(int handle, int delay_us, bool force)
++bool HybrisManager::setDelay(int handle, int delay_us, bool force,
++        bool preActivate)
+ {
+     bool success = false;
+     int index = indexForHandle(handle);
+@@ -1052,14 +1130,55 @@
+             gbinder_local_request_unref(req);
+ 
+             if (status != GBINDER_STATUS_OK) {
++                if (m_stepDiagnosticsEnabled &&
++                    !m_stepBatchReported &&
++                    sensor->handle == m_stepDiagnosticsHandle &&
++                    preActivate) {
++                    sensordLogW(
++                        "BELUGA_STEP_BATCH context=pre_activate "
++                        "outcome=result reason=none interface=%s handle=%d "
++                        "transport_status=%d hidl_result=na hal_error=na "
++                        "sampling_period_ns=%lld max_report_latency_ns=0",
++                        sensorInterfaceVersion(m_sensorInterfaceEnum),
++                        sensor->handle,
++                        status,
++                        static_cast<long long>(delay_ns));
++                    m_stepBatchReported = true;
++                }
+                 sensordLogW() << "Set delay failed status " << status;
+                 return false;
+             }
+             gbinder_remote_reply_init_reader(reply, &reader);
+-            gbinder_reader_read_int32(&reader, &status);
+-            gbinder_reader_read_int32(&reader, &error);
++            const bool hidlResultRead =
++                gbinder_reader_read_int32(&reader, &status);
++            const bool halErrorRead =
++                gbinder_reader_read_int32(&reader, &error);
+ 
+             gbinder_remote_reply_unref(reply);
++            if (m_stepDiagnosticsEnabled &&
++                !m_stepBatchReported &&
++                sensor->handle == m_stepDiagnosticsHandle &&
++                preActivate) {
++                char hidlResultText[16] = "na";
++                char halErrorText[16] = "na";
++                if (hidlResultRead)
++                    snprintf(hidlResultText, sizeof(hidlResultText),
++                             "%d", status);
++                if (halErrorRead)
++                    snprintf(halErrorText, sizeof(halErrorText),
++                             "%d", error);
++                sensordLogW(
++                    "BELUGA_STEP_BATCH context=pre_activate "
++                    "outcome=result reason=none interface=%s handle=%d "
++                    "transport_status=0 hidl_result=%s hal_error=%s "
++                    "sampling_period_ns=%lld max_report_latency_ns=0",
++                    sensorInterfaceVersion(m_sensorInterfaceEnum),
++                    sensor->handle,
++                    hidlResultText,
++                    halErrorText,
++                    static_cast<long long>(delay_ns));
++                m_stepBatchReported = true;
++            }
+ #else
+             int error = EBADSLT;
+             if (m_halDevice->common.version >= SENSORS_DEVICE_API_VERSION_1_0) {
+@@ -1126,7 +1245,20 @@
+                 sensordLogD("HYBRIS CTL FORCE PRE UPDATE %i, %s", sensor->handle, sensorTypeName(sensor->type));
+                 int delay_us = state->m_delay_us;
+                 state->m_delay_us = -1;
+-                setDelay(handle, delay_us, true);
++                setDelay(handle, delay_us, true, true);
++            } else if (active &&
++                m_stepDiagnosticsEnabled &&
++                !m_stepBatchReported &&
++                sensor->handle == m_stepDiagnosticsHandle) {
++                sensordLogW(
++                    "BELUGA_STEP_BATCH context=pre_activate "
++                    "outcome=skipped reason=no_cached_delay interface=%s "
++                    "handle=%d transport_status=na hidl_result=na "
++                    "hal_error=na sampling_period_ns=na "
++                    "max_report_latency_ns=0",
++                    sensorInterfaceVersion(m_sensorInterfaceEnum),
++                    sensor->handle);
++                m_stepBatchReported = true;
+             }
+             int error;
+             GBinderLocalRequest *req = gbinder_client_new_request2(m_client, ACTIVATE);
+@@ -1144,14 +1276,51 @@
+             gbinder_local_request_unref(req);
+ 
+             if (status != GBINDER_STATUS_OK) {
++                if (active &&
++                    m_stepDiagnosticsEnabled &&
++                    !m_stepActivateReported &&
++                    sensor->handle == m_stepDiagnosticsHandle) {
++                    sensordLogW(
++                        "BELUGA_STEP_ACTIVATE interface=%s handle=%d "
++                        "enabled=1 transport_status=%d hidl_result=na "
++                        "hal_error=na",
++                        sensorInterfaceVersion(m_sensorInterfaceEnum),
++                        sensor->handle,
++                        status);
++                    m_stepActivateReported = true;
++                }
+                 sensordLogW() << "Activate failed status " << status;
+                 return false;
+             }
+             gbinder_remote_reply_init_reader(reply, &reader);
+-            gbinder_reader_read_int32(&reader, &status);
+-            gbinder_reader_read_int32(&reader, &error);
++            const bool hidlResultRead =
++                gbinder_reader_read_int32(&reader, &status);
++            const bool halErrorRead =
++                gbinder_reader_read_int32(&reader, &error);
+ 
+             gbinder_remote_reply_unref(reply);
++            if (active &&
++                m_stepDiagnosticsEnabled &&
++                !m_stepActivateReported &&
++                sensor->handle == m_stepDiagnosticsHandle) {
++                char hidlResultText[16] = "na";
++                char halErrorText[16] = "na";
++                if (hidlResultRead)
++                    snprintf(hidlResultText, sizeof(hidlResultText),
++                             "%d", status);
++                if (halErrorRead)
++                    snprintf(halErrorText, sizeof(halErrorText),
++                             "%d", error);
++                sensordLogW(
++                    "BELUGA_STEP_ACTIVATE interface=%s handle=%d "
++                    "enabled=1 transport_status=0 hidl_result=%s "
++                    "hal_error=%s",
++                    sensorInterfaceVersion(m_sensorInterfaceEnum),
++                    sensor->handle,
++                    hidlResultText,
++                    halErrorText);
++                m_stepActivateReported = true;
++            }
+ #else
+             int error = m_halDevice->activate(&m_halDevice->v0, sensor->handle, active);
+ #endif
+@@ -1365,10 +1534,25 @@
+     /* Pre-checks */
+     int wakeupEventCount = 0;
+     bool errorInInput = false;
++#ifdef USE_BINDER
++    const sensors_event_t *stepReceived = nullptr;
++    ssize_t stepRequiredBytes = 0;
++    bool stepQueued = false;
++    ssize_t queuedBytes = 0;
++#endif
+     for (int i = 0; i < numEvents; i++) {
+         const sensors_event_t &data = buffer[i];
+         sensordLogT("QUEUE HYBRIS EVE %s", sensorTypeName(data.type));
+ #ifdef USE_BINDER
++        if (!stepReceived &&
++            m_stepDiagnosticsEnabled &&
++            !m_stepEventReceivedReported &&
++            data.type == SENSOR_TYPE_STEP_COUNTER &&
++            data.sensor == m_stepDiagnosticsHandle) {
++            stepReceived = &data;
++            stepRequiredBytes = static_cast<ssize_t>(i + 1) *
++                static_cast<ssize_t>(sizeof *buffer);
++        }
+         int index = indexForHandle(data.sensor);
+         const struct sensor_t *sensor = &m_sensorArray[index];
+         if (sensor->flags & SENSOR_FLAG_WAKE_UP) {
+@@ -1391,11 +1575,38 @@
+ 
+     /* Forward via pipe for processing in main threah */
+     if (numEvents > 0 && m_eventPipeWriteFd != -1) {
+-        if (::write(m_eventPipeWriteFd, buffer, numEvents * sizeof *buffer) == -1) {
++        const ssize_t bytesWritten = ::write(
++            m_eventPipeWriteFd, buffer, numEvents * sizeof *buffer);
++#ifdef USE_BINDER
++        queuedBytes = bytesWritten;
++#endif
++        if (bytesWritten == -1) {
+             sensordLogW("event pipe write failure: %s", strerror(errno));
+             errorInInput = true;
++#ifdef USE_BINDER
++        } else if (stepReceived) {
++            stepQueued = bytesWritten >= stepRequiredBytes;
++#endif
+         }
+     }
++#ifdef USE_BINDER
++    if (stepReceived && !m_stepEventReceivedReported) {
++        sensordLogW(
++            "BELUGA_STEP_EVENT phase=receive interface=%s handle=%d "
++            "type=%d source=%s queued=%d queued_bytes=%zd "
++            "required_bytes=%zd timestamp_ns=%lld batch_events=%d",
++            sensorInterfaceVersion(m_sensorInterfaceEnum),
++            stepReceived->sensor,
++            stepReceived->type,
++            m_sensorInterfaceEnum == SENSOR_INTERFACE_1_0 ? "poll" : "fmq",
++            stepQueued ? 1 : 0,
++            queuedBytes,
++            stepRequiredBytes,
++            static_cast<long long>(stepReceived->timestamp),
++            numEvents);
++        m_stepEventReceivedReported = true;
++    }
++#endif
+ 
+     /* Rate limit after receiving erraneous events / write failures */
+     if (errorInInput) {
+diff --git a/core/hybrisadaptor.h b/core/hybrisadaptor.h
+--- a/core/hybrisadaptor.h
++++ b/core/hybrisadaptor.h
+@@ -171,7 +171,8 @@
+     int              getMinDelay   (int handle) const;
+     int              getMaxDelay   (int handle) const;
+     int              getDelay      (int handle) const;
+-    bool             setDelay      (int handle, int delay_us, bool force);
++    bool             setDelay      (int handle, int delay_us, bool force,
++                                    bool preActivate = false);
+     bool             getActive     (int handle) const;
+     bool             setActive     (int handle, bool active);
+ 
+@@ -201,6 +202,12 @@
+     GBinderFmq                   *m_eventQueue;
+     GBinderFmq                   *m_wakeLockQueue;
+     struct sensor_t              *m_sensorArray;   // [m_sensorCount]
++    bool                          m_stepDiagnosticsEnabled;
++    int                           m_stepDiagnosticsHandle;
++    bool                          m_stepBatchReported;
++    bool                          m_stepActivateReported;
++    bool                          m_stepEventReceivedReported;
++    bool                          m_stepEventDispatchedReported;
+ #else
+     // HAL backend
+     struct sensors_module_t      *m_halModule;

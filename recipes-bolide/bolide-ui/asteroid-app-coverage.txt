@@ -1,0 +1,12 @@
+package|revision|coverage|patch|scope
+asteroid-alarmclock|9f085c0afca5a086b3e367ba5b08469337e616ac|adapted+shared|asteroid-alarmclock-accessible-ui.patch|Alarm list, day selector, presenter; shared switches, spinners, headers and buttons.
+asteroid-calculator|dd2b9b93afc153c617e81e6ad77caca9162392fb|adapted+exception|asteroid-calculator-accessible-ui.patch|Display and key text scale; the fixed 5-by-4 key geometry is preserved to avoid overlapping targets.
+asteroid-calendar|f3c6a437bfeff71f457777f6e8f1d6e5674608dc|adapted+shared|asteroid-calendar-accessible-ui.patch|Agenda, month, date, event-count and recap text; shared field, spinner and action controls.
+asteroid-compass|26efd5efdb524f3ff8083f0b39ef23de57bc5805|adapted+shared|asteroid-compass-accessible-ui.patch|Heading and cardinal text; shared status page.
+asteroid-diamonds|af2e8d84617df5b1cee277d6250f96d05d7d58a6|adapted|asteroid-diamonds-accessible-ui.patch|Score, labels, tile numbers and game-over prompt, including raw Text font families.
+asteroid-flashlight|cd106ae07b9afadca712ae34a3ba8edd1a8f5148|exception|-|No text; the only action is a 100-percent-on/45-percent-off full-circle MouseArea.
+asteroid-hrm|bd973a132c8ceb5a7d4d6067f42b57459f63331e|adapted+exception|asteroid-hrm-accessible-ui.patch|Measured values and unit scale; the heart and arrow are fixed decorative glyphs.
+asteroid-music|a060d5dc3718ee01fdb70782a7272fce2a39e53a|adapted+shared|asteroid-music-accessible-ui.patch|Marquee rows grow for enlarged text; shared icon buttons and status page use control scaling.
+asteroid-stopwatch|6f366ee3629832dae2bcbe8dddd3af7668bb5165|adapted|asteroid-stopwatch-accessible-ui.patch|Elapsed display, lap list and current-split text.
+asteroid-timer|f04baa1e99fd867fab9c83b84412def455a1266f|adapted+shared|asteroid-timer-accessible-ui.patch|Unit labels plus shared spinner delegates and action button.
+asteroid-weather|32f886f1ea0a9e26121d1c728cae5257fa98fa17|adapted+shared+exception|asteroid-weather-accessible-ui.patch|City, day, temperature and min/max labels; direction arrows remain fixed visual glyphs.

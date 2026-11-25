@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Wed, 25 Nov 2026 09:30:00 -0800
+Subject: [PATCH] sensorfw: trace selected Beluga step screen transition
+
+Capture one selected non-wakeup step counter blank/wake pair from changed
+real screen state inside the existing Hybris standby/resume path. Record
+direct standby override, actual standby/running state, and the result of
+any existing ACTIVATE call without changing DeviceAdaptor layout or vtable.
+
+Upstream-Status: Pending [isolated BolideOS diagnostic]
+---
+
+diff --git a/core/deviceadaptor.h b/core/deviceadaptor.h
+--- a/core/deviceadaptor.h
++++ b/core/deviceadaptor.h
+@@ -201,6 +201,8 @@
+     const QString& name() { return sensor_.first; }
+ 
+ protected:
++    bool screenBlanked() const { return screenBlanked_; }
++
+     void setAdaptedSensor(const QString& name, const QString& description, RingBufferBase* buffer);
+ 
+     const QPair<QString, AdaptedSensorEntry*>& sensor() const { return sensor_; }
+
+diff --git a/core/hybrisadaptor.h b/core/hybrisadaptor.h
+--- a/core/hybrisadaptor.h
++++ b/core/hybrisadaptor.h
+@@ -208,6 +208,22 @@
+     bool                          m_stepActivateReported;
+     bool                          m_stepEventReceivedReported;
+     bool                          m_stepEventDispatchedReported;
++    bool                          m_stepScreenTransitionActive;
++    bool                          m_stepScreenBlankReported;
++    bool                          m_stepScreenWakeReported;
++    bool                          m_stepScreenPreviousBlankedInitialized;
++    bool                          m_stepScreenPreviousBlanked;
++    bool                          m_stepScreenTransitionBlanked;
++    bool                          m_stepScreenOverrideBefore;
++    bool                          m_stepScreenStandbyBefore;
++    bool                          m_stepScreenRunningBefore;
++    bool                          m_stepScreenActivateCalled;
++    bool                          m_stepScreenActivateEnabled;
++    int                           m_stepScreenTransportStatus;
++    bool                          m_stepScreenHidlResultRead;
++    int                           m_stepScreenHidlResult;
++    bool                          m_stepScreenHalErrorRead;
++    int                           m_stepScreenHalError;
+ #else
+     // HAL backend
+     struct sensors_module_t      *m_halModule;
+@@ -240,8 +256,16 @@
+         GBinderClient* /*client*/, GBinderRemoteReply* reply,
+         int status, void* userData);
+     bool typeRequiresWakeup(int type);
++    void initializeStepScreenState(int handle, bool blanked);
++    void beginStepScreenTransition(
++        int handle, bool blanked, bool overrideBefore,
++        bool standbyBefore, bool runningBefore);
++    void finishStepScreenTransition(
++        int handle, bool blanked, bool overrideAfter,
++        bool standbyAfter, bool runningAfter);
+ #endif
+ 
++    friend class HybrisAdaptor;
+     friend class HybrisAdaptorReader;
+ 
+ private:
+
+diff --git a/core/hybrisadaptor.cpp b/core/hybrisadaptor.cpp
+--- a/core/hybrisadaptor.cpp
++++ b/core/hybrisadaptor.cpp
+@@ -205,6 +205,22 @@
+     , m_stepActivateReported(false)
+     , m_stepEventReceivedReported(false)
+     , m_stepEventDispatchedReported(false)
++    , m_stepScreenTransitionActive(false)
++    , m_stepScreenBlankReported(false)
++    , m_stepScreenWakeReported(false)
++    , m_stepScreenPreviousBlankedInitialized(false)
++    , m_stepScreenPreviousBlanked(false)
++    , m_stepScreenTransitionBlanked(false)
++    , m_stepScreenOverrideBefore(false)
++    , m_stepScreenStandbyBefore(false)
++    , m_stepScreenRunningBefore(false)
++    , m_stepScreenActivateCalled(false)
++    , m_stepScreenActivateEnabled(false)
++    , m_stepScreenTransportStatus(0)
++    , m_stepScreenHidlResultRead(false)
++    , m_stepScreenHidlResult(0)
++    , m_stepScreenHalErrorRead(false)
++    , m_stepScreenHalError(0)
+ #else
+     , m_halModule(NULL)
+     , m_halDevice(NULL)
+@@ -948,6 +964,120 @@
+     }
+ }
+ 
++#ifdef USE_BINDER
++void HybrisManager::initializeStepScreenState(int handle, bool blanked)
++{
++    if (m_stepDiagnosticsEnabled &&
++        handle == m_stepDiagnosticsHandle) {
++        m_stepScreenPreviousBlanked = blanked;
++        m_stepScreenPreviousBlankedInitialized = true;
++    }
++}
++
++void HybrisManager::beginStepScreenTransition(
++    int handle, bool blanked, bool overrideBefore,
++    bool standbyBefore, bool runningBefore)
++{
++    if (!m_stepDiagnosticsEnabled ||
++        handle != m_stepDiagnosticsHandle) {
++        return;
++    }
++
++    if (!m_stepScreenPreviousBlankedInitialized) {
++        m_stepScreenPreviousBlanked = blanked;
++        m_stepScreenPreviousBlankedInitialized = true;
++        return;
++    }
++
++    const bool blankedChanged =
++        blanked != m_stepScreenPreviousBlanked;
++    m_stepScreenPreviousBlanked = blanked;
++    if (!blankedChanged || m_stepScreenTransitionActive)
++        return;
++
++    if (blanked) {
++        if (m_stepScreenBlankReported)
++            return;
++    } else if (!m_stepScreenBlankReported || m_stepScreenWakeReported) {
++        return;
++    }
++
++    m_stepScreenTransitionActive = true;
++    m_stepScreenTransitionBlanked = blanked;
++    m_stepScreenOverrideBefore = overrideBefore;
++    m_stepScreenStandbyBefore = standbyBefore;
++    m_stepScreenRunningBefore = runningBefore;
++    m_stepScreenActivateCalled = false;
++    m_stepScreenActivateEnabled = false;
++    m_stepScreenTransportStatus = 0;
++    m_stepScreenHidlResultRead = false;
++    m_stepScreenHidlResult = 0;
++    m_stepScreenHalErrorRead = false;
++    m_stepScreenHalError = 0;
++}
++
++void HybrisManager::finishStepScreenTransition(
++    int handle, bool blanked, bool overrideAfter,
++    bool standbyAfter, bool runningAfter)
++{
++    if (!m_stepScreenTransitionActive ||
++        handle != m_stepDiagnosticsHandle ||
++        blanked != m_stepScreenTransitionBlanked) {
++        return;
++    }
++
++    char activateEnabledText[16] = "na";
++    char transportStatusText[16] = "na";
++    char hidlResultText[16] = "na";
++    char halErrorText[16] = "na";
++
++    if (m_stepScreenActivateCalled) {
++        snprintf(activateEnabledText, sizeof(activateEnabledText),
++                 "%d", m_stepScreenActivateEnabled ? 1 : 0);
++        snprintf(transportStatusText, sizeof(transportStatusText),
++                 "%d", m_stepScreenTransportStatus);
++    }
++    if (m_stepScreenHidlResultRead) {
++        snprintf(hidlResultText, sizeof(hidlResultText),
++                 "%d", m_stepScreenHidlResult);
++    }
++    if (m_stepScreenHalErrorRead) {
++        snprintf(halErrorText, sizeof(halErrorText),
++                 "%d", m_stepScreenHalError);
++    }
++
++    m_stepScreenTransitionActive = false;
++    if (blanked)
++        m_stepScreenBlankReported = true;
++    else
++        m_stepScreenWakeReported = true;
++
++    sensordLogW(
++        "BELUGA_STEP_SCREEN phase=%s interface=%s handle=%d type=%d "
++        "screen_blanked=%d device_standby_override_before=%d "
++        "device_standby_override_after=%d standby_before=%d "
++        "standby_after=%d running_before=%d running_after=%d "
++        "activate_called=%d activate_enabled=%s transport_status=%s "
++        "hidl_result=%s hal_error=%s",
++        blanked ? "blank" : "wake",
++        sensorInterfaceVersion(m_sensorInterfaceEnum),
++        handle,
++        SENSOR_TYPE_STEP_COUNTER,
++        blanked ? 1 : 0,
++        m_stepScreenOverrideBefore ? 1 : 0,
++        overrideAfter ? 1 : 0,
++        m_stepScreenStandbyBefore ? 1 : 0,
++        standbyAfter ? 1 : 0,
++        m_stepScreenRunningBefore ? 1 : 0,
++        runningAfter ? 1 : 0,
++        m_stepScreenActivateCalled ? 1 : 0,
++        activateEnabledText,
++        transportStatusText,
++        hidlResultText,
++        halErrorText);
++}
++#endif
++
+ void HybrisManager::processSample(const sensors_event_t& data)
+ {
+     int dispatched = 0;
+@@ -1260,6 +1390,11 @@
+                     sensor->handle);
+                 m_stepBatchReported = true;
+             }
++            if (m_stepScreenTransitionActive &&
++                sensor->handle == m_stepDiagnosticsHandle) {
++                m_stepScreenActivateCalled = true;
++                m_stepScreenActivateEnabled = active;
++            }
+             int error;
+             GBinderLocalRequest *req = gbinder_client_new_request2(m_client, ACTIVATE);
+             GBinderRemoteReply *reply;
+@@ -1276,6 +1411,10 @@
+             gbinder_local_request_unref(req);
+ 
+             if (status != GBINDER_STATUS_OK) {
++                if (m_stepScreenTransitionActive &&
++                    sensor->handle == m_stepDiagnosticsHandle) {
++                    m_stepScreenTransportStatus = status;
++                }
+                 if (active &&
+                     m_stepDiagnosticsEnabled &&
+                     !m_stepActivateReported &&
+@@ -1299,6 +1438,16 @@
+                 gbinder_reader_read_int32(&reader, &error);
+ 
+             gbinder_remote_reply_unref(reply);
++            if (m_stepScreenTransitionActive &&
++                sensor->handle == m_stepDiagnosticsHandle) {
++                m_stepScreenTransportStatus = 0;
++                m_stepScreenHidlResultRead = hidlResultRead;
++                if (hidlResultRead)
++                    m_stepScreenHidlResult = status;
++                m_stepScreenHalErrorRead = halErrorRead;
++                if (halErrorRead)
++                    m_stepScreenHalError = error;
++            }
+             if (active &&
+                 m_stepDiagnosticsEnabled &&
+                 !m_stepActivateReported &&
+@@ -1678,6 +1827,10 @@
+     introduceAvailableInterval(DataRange(minInterval(), maxInterval(), 0));
+ 
+     hybrisManager()->registerAdaptor(this);
++#ifdef USE_BINDER
++    hybrisManager()->initializeStepScreenState(
++        m_sensorHandle, screenBlanked());
++#endif
+ }
+ 
+ HybrisAdaptor::~HybrisAdaptor()
+@@ -1866,20 +2019,40 @@
+ 
+ bool HybrisAdaptor::standby()
+ {
++#ifdef USE_BINDER
++    hybrisManager()->beginStepScreenTransition(
++        m_sensorHandle, screenBlanked(), deviceStandbyOverride(),
++        m_inStandbyMode, m_isRunning);
++#endif
+     if (!m_inStandbyMode) {
+         m_inStandbyMode = true;
+         sensordLogT("%s m_inStandbyMode = %d", sensorTypeName(m_sensorType), m_inStandbyMode);
+         evaluateSensor();
+     }
++#ifdef USE_BINDER
++    hybrisManager()->finishStepScreenTransition(
++        m_sensorHandle, screenBlanked(), deviceStandbyOverride(),
++        m_inStandbyMode, m_isRunning);
++#endif
+     return true;
+ }
+ 
+ bool HybrisAdaptor::resume()
+ {
++#ifdef USE_BINDER
++    hybrisManager()->beginStepScreenTransition(
++        m_sensorHandle, screenBlanked(), deviceStandbyOverride(),
++        m_inStandbyMode, m_isRunning);
++#endif
+     if (m_inStandbyMode) {
+         m_inStandbyMode = false;
+         sensordLogT("%s m_inStandbyMode = %d", sensorTypeName(m_sensorType), m_inStandbyMode);
+         evaluateSensor();
+     }
++#ifdef USE_BINDER
++    hybrisManager()->finishStepScreenTransition(
++        m_sensorHandle, screenBlanked(), deviceStandbyOverride(),
++        m_inStandbyMode, m_isRunning);
++#endif
+     return true;
+ }

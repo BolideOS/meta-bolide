@@ -1,0 +1,38 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Apply shared UI scaling to stopwatch text
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/LapPage.qml | 11 ++++++-----
+ src/main.qml    |  3 ++-
+
+diff --git a/src/LapPage.qml b/src/LapPage.qml
+--- a/src/LapPage.qml
++++ b/src/LapPage.qml
+@@ -19,1 +19,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -85,1 +86,1 @@
+-                font.pixelSize: Dims.l(6)
++                font.pixelSize: UiScale.textPx(Dims.l(6))
+@@ -101,1 +102,1 @@
+-                font.pixelSize: Dims.l(8)
++                font.pixelSize: UiScale.textPx(Dims.l(8))
+@@ -128,1 +129,1 @@
+-                font.pixelSize: Dims.l(6)
++                font.pixelSize: UiScale.textPx(Dims.l(6))
+@@ -176,1 +177,1 @@
+-            font.pixelSize: Dims.h(12)
++            font.pixelSize: UiScale.textPx(Dims.h(12))
+diff --git a/src/main.qml b/src/main.qml
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -23,1 +23,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -86,1 +87,1 @@
+-                    font.pixelSize: Dims.h(25)
++                    font.pixelSize: UiScale.textPx(Dims.h(25))
