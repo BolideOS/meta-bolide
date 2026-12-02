@@ -5,6 +5,7 @@ SRC_URI:append = " \
     file://verify-power-config.sh \
     file://verify-power-source.sh \
     file://0025-fuel-gauge-handle-scalar-cycle-count.patch \
+    file://0026-fuel-gauge-skip-unused-ima-ready-irq.patch \
 "
 
 BELUGA_POWER_CONFIG = "${UNPACKDIR}/power-optimize.cfg"
@@ -12,6 +13,7 @@ BELUGA_POWER_CONFIG_CHECK = "${UNPACKDIR}/verify-power-config.sh"
 BELUGA_POWER_SOURCE_CHECK = "${UNPACKDIR}/verify-power-source.sh"
 BELUGA_TOUCH_POWER_PATCH = "${UNPACKDIR}/0024-cyttsp5-serialize-easy-wake-policy.patch"
 BELUGA_FUEL_GAUGE_CYCLE_PATCH = "${UNPACKDIR}/0025-fuel-gauge-handle-scalar-cycle-count.patch"
+BELUGA_FUEL_GAUGE_IMA_PATCH = "${UNPACKDIR}/0026-fuel-gauge-skip-unused-ima-ready-irq.patch"
 
 # linux.inc resolves oldconfig before this hook. Merge the fragment explicitly,
 # resolve Kconfig again, then let the validation task reject any requested
@@ -43,7 +45,8 @@ do_validate_beluga_power_config() {
     fi
     if ! sh "${BELUGA_POWER_SOURCE_CHECK}" "${S}" \
             "${BELUGA_TOUCH_POWER_PATCH}" \
-            "${BELUGA_FUEL_GAUGE_CYCLE_PATCH}"; then
+            "${BELUGA_FUEL_GAUGE_CYCLE_PATCH}" \
+            "${BELUGA_FUEL_GAUGE_IMA_PATCH}"; then
         bbfatal "Beluga kernel source is missing power candidate guards"
     fi
 }

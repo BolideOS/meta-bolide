@@ -5,6 +5,7 @@ set -eu
 source_dir=${1:-}
 touch_patch=${2:-}
 fuel_gauge_cycle_patch=${3:-}
+fuel_gauge_ima_patch=${4:-}
 
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
     echo "Usage: $0 KERNEL_SOURCE_DIR [TOUCH_PATCH]" >&2
@@ -420,6 +421,31 @@ require_text \
 require_text \
     "$fg_gen3" \
     'pval->strval = fg_get_cycle_counts(chip);'
+require_text \
+    "$fg_gen3" \
+    'if (irq_index == IMA_RDY_IRQ)'
+require_text \
+    "$fg_gen3" \
+    'continue;'
+
+awk '
+    /static int fg_register_interrupts\(/ {
+        in_register = 1
+    }
+    in_register && /if \(irq_index == IMA_RDY_IRQ\)/ {
+        in_skip = 1
+    }
+    in_skip && /continue;/ {
+        skipped = 1
+        in_skip = 0
+    }
+    END {
+        exit skipped ? 0 : 1
+    }
+' "$source_dir/$fg_gen3" || {
+    echo "Fuel-gauge IMA-ready interrupt is still requested" >&2
+    exit 1
+}
 
 awk '
     /static int cyttsp5_core_sleep_\(/ {
@@ -1077,6 +1103,28 @@ if [ -n "$fuel_gauge_cycle_patch" ]; then
         }
     ' "$fuel_gauge_cycle_patch" || {
         echo "Fuel-gauge patch contains unrelated kernel paths" >&2
+        exit 1
+    }
+fi
+
+if [ -n "$fuel_gauge_ima_patch" ]; then
+    if [ ! -r "$fuel_gauge_ima_patch" ]; then
+        echo "Missing fuel-gauge IMA-ready patch: $fuel_gauge_ima_patch" >&2
+        exit 1
+    fi
+    awk '
+        /^diff --git / {
+            changed_files++
+            if ($0 == "diff --git a/drivers/power/supply/qcom/qpnp-fg-gen3.c b/drivers/power/supply/qcom/qpnp-fg-gen3.c")
+                fg_patch++
+            else
+                unrelated = 1
+        }
+        END {
+            exit changed_files == 1 && fg_patch == 1 && !unrelated ? 0 : 1
+        }
+    ' "$fuel_gauge_ima_patch" || {
+        echo "Fuel-gauge IMA-ready patch contains unrelated kernel paths" >&2
         exit 1
     }
 fi

@@ -13,6 +13,7 @@ WCNSS_LIFETIME_PATCH="$KERNEL_FILES/0021-wcnss-serialize-trigger-and-remove.patc
 WCNSS_FREEZER_PATCH="$KERNEL_FILES/0022-wcnss-control-freezer-safe.patch"
 WCNSS_NOTIFIER_PATCH="$KERNEL_FILES/0023-wcnss-keep-suspend-notifier-during-teardown.patch"
 FG_CYCLE_PATCH="$LAYER_ROOT/recipes-kernel/linux/linux-beluga/0025-fuel-gauge-handle-scalar-cycle-count.patch"
+FG_IMA_PATCH="$LAYER_ROOT/recipes-kernel/linux/linux-beluga/0026-fuel-gauge-skip-unused-ima-ready-irq.patch"
 AUDIO_AUTOLOAD_POLICY="$BASE/bolide-power-config/20-bolide-audio-autoload.conf"
 POWER_OPTIMIZE="$BASE/bolide-power-config/power-optimize.sh"
 
@@ -125,8 +126,21 @@ grep -Fq \
 grep -Fq \
     '+	POWER_SUPPLY_PROP_CYCLE_COUNT,' \
     "$FG_CYCLE_PATCH"
+grep -Fq \
+    'file://0026-fuel-gauge-skip-unused-ima-ready-irq.patch' \
+    "$LAYER_ROOT/recipes-kernel/linux/linux-beluga_p.bbappend"
+grep -Fq \
+    '+			if (irq_index == IMA_RDY_IRQ)' \
+    "$FG_IMA_PATCH"
+grep -Fq \
+    '+				continue;' \
+    "$FG_IMA_PATCH"
 [ "$(grep -c '^diff --git ' "$FG_CYCLE_PATCH")" -eq 1 ] || {
     echo "fuel-gauge cycle-count patch is not single-file" >&2
+    exit 1
+}
+[ "$(grep -c '^diff --git ' "$FG_IMA_PATCH")" -eq 1 ] || {
+    echo "fuel-gauge IMA-ready patch is not single-file" >&2
     exit 1
 }
 if grep -q '^+.*penv = NULL' "$WCNSS_LIFETIME_PATCH"; then
