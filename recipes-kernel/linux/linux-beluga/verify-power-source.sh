@@ -4,6 +4,7 @@ set -eu
 
 source_dir=${1:-}
 touch_patch=${2:-}
+fuel_gauge_cycle_patch=${3:-}
 
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
     echo "Usage: $0 KERNEL_SOURCE_DIR [TOUCH_PATCH]" >&2
@@ -402,6 +403,23 @@ if grep -Fq 'cd->easy_wakeup_enable = 1;' "$source_dir/$cyttsp5_core"; then
     echo "CYTTSP5 probe enables easy-wake before a demand lease" >&2
     exit 1
 fi
+
+fg_gen3=drivers/power/supply/qcom/qpnp-fg-gen3.c
+require_text \
+    "$fg_gen3" \
+    'static int fg_get_cycle_count(struct fg_chip *chip, int *count)'
+require_text \
+    "$fg_gen3" \
+    'case POWER_SUPPLY_PROP_CYCLE_COUNT:'
+require_text \
+    "$fg_gen3" \
+    'rc = fg_get_cycle_count(chip, &pval->intval);'
+require_text \
+    "$fg_gen3" \
+    'case POWER_SUPPLY_PROP_CYCLE_COUNTS:'
+require_text \
+    "$fg_gen3" \
+    'pval->strval = fg_get_cycle_counts(chip);'
 
 awk '
     /static int cyttsp5_core_sleep_\(/ {
@@ -1041,4 +1059,26 @@ if [ -n "$touch_patch" ]; then
     }
 fi
 
-echo "Validated Beluga USB/WCNSS and CYTTSP5 candidate source invariants in $source_dir"
+if [ -n "$fuel_gauge_cycle_patch" ]; then
+    if [ ! -r "$fuel_gauge_cycle_patch" ]; then
+        echo "Missing fuel-gauge cycle-count patch: $fuel_gauge_cycle_patch" >&2
+        exit 1
+    fi
+    awk '
+        /^diff --git / {
+            changed_files++
+            if ($0 == "diff --git a/drivers/power/supply/qcom/qpnp-fg-gen3.c b/drivers/power/supply/qcom/qpnp-fg-gen3.c")
+                fg_patch++
+            else
+                unrelated = 1
+        }
+        END {
+            exit changed_files == 1 && fg_patch == 1 && !unrelated ? 0 : 1
+        }
+    ' "$fuel_gauge_cycle_patch" || {
+        echo "Fuel-gauge patch contains unrelated kernel paths" >&2
+        exit 1
+    }
+fi
+
+echo "Validated Beluga USB/WCNSS, CYTTSP5 and fuel-gauge candidate source invariants in $source_dir"

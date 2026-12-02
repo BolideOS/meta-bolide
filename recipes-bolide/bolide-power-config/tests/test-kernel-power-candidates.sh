@@ -12,6 +12,7 @@ WCNSS_REVIEW_PATCH="$KERNEL_FILES/0020-wcnss-PIL-control-device-ownership.patch"
 WCNSS_LIFETIME_PATCH="$KERNEL_FILES/0021-wcnss-serialize-trigger-and-remove.patch"
 WCNSS_FREEZER_PATCH="$KERNEL_FILES/0022-wcnss-control-freezer-safe.patch"
 WCNSS_NOTIFIER_PATCH="$KERNEL_FILES/0023-wcnss-keep-suspend-notifier-during-teardown.patch"
+FG_CYCLE_PATCH="$LAYER_ROOT/recipes-kernel/linux/linux-beluga/0025-fuel-gauge-handle-scalar-cycle-count.patch"
 AUDIO_AUTOLOAD_POLICY="$BASE/bolide-power-config/20-bolide-audio-autoload.conf"
 POWER_OPTIMIZE="$BASE/bolide-power-config/power-optimize.sh"
 
@@ -112,6 +113,22 @@ grep -Fq -- \
 grep -Fq -- \
     '-	unregister_pm_notifier(&wcnss_pm_notifier);' \
     "$WCNSS_NOTIFIER_PATCH"
+grep -Fq \
+    'file://0025-fuel-gauge-handle-scalar-cycle-count.patch' \
+    "$LAYER_ROOT/recipes-kernel/linux/linux-beluga_p.bbappend"
+grep -Fq \
+    'case POWER_SUPPLY_PROP_CYCLE_COUNT:' \
+    "$FG_CYCLE_PATCH"
+grep -Fq \
+    'rc = fg_get_cycle_count(chip, &pval->intval);' \
+    "$FG_CYCLE_PATCH"
+grep -Fq \
+    '+	POWER_SUPPLY_PROP_CYCLE_COUNT,' \
+    "$FG_CYCLE_PATCH"
+[ "$(grep -c '^diff --git ' "$FG_CYCLE_PATCH")" -eq 1 ] || {
+    echo "fuel-gauge cycle-count patch is not single-file" >&2
+    exit 1
+}
 if grep -q '^+.*penv = NULL' "$WCNSS_LIFETIME_PATCH"; then
     echo "WCNSS trigger failure invalidates penv before remove" >&2
     exit 1
