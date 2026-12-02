@@ -1,0 +1,34 @@
+Upstream-Status: Inappropriate [Beluga vendor fuel-gauge interrupt policy]
+
+diff --git a/drivers/power/supply/qcom/qpnp-fg-gen3.c b/drivers/power/supply/qcom/qpnp-fg-gen3.c
+--- a/drivers/power/supply/qcom/qpnp-fg-gen3.c
++++ b/drivers/power/supply/qcom/qpnp-fg-gen3.c
+@@ -5500,17 +5500,21 @@ static int fg_register_interrupts(struct fg_chip *chip)
+ 	for_each_available_child_of_node(node, child) {
+ 		of_property_for_each_string(child, "interrupt-names", prop,
+ 						name) {
+-			irq = of_irq_get_byname(child, name);
+-			if (irq < 0) {
+-				dev_err(chip->dev, "failed to get irq %s irq:%d\n",
+-					name, irq);
+-				return irq;
+-			}
+-
+ 			irq_index = fg_get_irq_index_byname(name);
+ 			if (irq_index < 0)
+ 				return irq_index;
+ 
++			/* No SRAM access path waits on IMA ready. */
++			if (irq_index == IMA_RDY_IRQ)
++				continue;
++
++			irq = of_irq_get_byname(child, name);
++			if (irq < 0) {
++				dev_err(chip->dev, "failed to get irq %s irq:%d\n",
++					name, irq);
++				return irq;
++			}
++
+ 			rc = devm_request_threaded_irq(chip->dev, irq, NULL,
+ 					fg_irqs[irq_index].handler,
+ 					IRQF_ONESHOT, name, chip);
