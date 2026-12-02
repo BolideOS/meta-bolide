@@ -10,12 +10,12 @@ PR = "r1"
 PV = "1.0+git${SRCPV}"
 S = "${WORKDIR}/git"
 
-inherit cmake_qt5 pkgconfig systemd
+inherit cmake_qt5 pkgconfig bolide-systemd-safe
 
 DEPENDS += "qtbase qtdeclarative qttools-native qtconnectivity sqlite3"
 RDEPENDS:${PN} += "connman bluez5 systemd"
 
-SYSTEMD_SERVICE:${PN} = "bolide-powerd.service load-wifi-driver.service"
+SYSTEMD_SERVICE:${PN} = "bolide-powerd.service"
 
 FILES:${PN} += " \
     /usr/bin/ \
@@ -33,6 +33,4 @@ do_install:append() {
     install -d ${D}/usr/lib/systemd/system/multi-user.target.wants/
     ln -sf /usr/lib/systemd/system/bolide-powerd.service \
         ${D}/usr/lib/systemd/system/multi-user.target.wants/bolide-powerd.service
-    ln -sf /usr/lib/systemd/system/load-wifi-driver.service \
-        ${D}/usr/lib/systemd/system/multi-user.target.wants/load-wifi-driver.service
 }

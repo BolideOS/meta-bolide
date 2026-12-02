@@ -12,15 +12,15 @@ PV = "0.1.0"
 inherit cmake_qt5 pkgconfig
 
 # Combined dependencies from both launcher and settings
-DEPENDS += "qml-asteroid lipstick qttools-native timed \
+DEPENDS += "qml-asteroid lipstick qttools-native timed bolide-fitness \
     nemo-qml-plugin-systemsettings nemo-qml-plugin-dbus"
 
-RDEPENDS:${PN} += "qtdeclarative-qmlplugins qml-asteroid mce-qt5 qtwayland-plugins \
+RDEPENDS:${PN} += "qtdeclarative-qmlplugins qml-asteroid bolide-ui mce-qt5 qtwayland-plugins \
     nemo-qml-plugin-time nemo-qml-plugin-configuration \
     asteroid-wallpapers asteroid-launcher-configs \
     nemo-qml-plugin-systemsettings nemo-qml-plugin-dbus \
     qtmultimedia-qmlplugins libconnman-qt5-qmlplugins \
-    polkit-ceres-rule-reboot bolide-powerd"
+    polkit-ceres-rule-reboot bolide-powerd bolide-fitness"
 
 # Conflict with standalone launcher and settings
 RCONFLICTS:${PN} = "bolide-launcher bolide-settings"
@@ -87,3 +87,10 @@ do_install:append() {
 FILES:${PN} += "/usr/share/bolide-launcher/ /usr/lib/systemd/user/ \
     /usr/share/translations/ /usr/lib/systemd/user/default.target.wants/ \
     /usr/bin/ /usr/share/lipstick/ /var/lib/environment/compositor/"
+
+pkg_postinst:${PN}() {
+    if [ -z "$D" ]; then
+        touch /usr/share/bolide-launcher/applauncher/006-glances.qml
+        touch /usr/share/bolide-shell/applauncher/006-glances.qml
+    fi
+}

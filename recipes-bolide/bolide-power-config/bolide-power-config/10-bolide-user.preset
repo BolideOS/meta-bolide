@@ -1,0 +1,6 @@
+disable pulseaudio.service
+disable pulseaudio.socket
+disable ngfd.service
+disable mpris-proxy.service
+disable obex.service
+enable timed-qt5.service

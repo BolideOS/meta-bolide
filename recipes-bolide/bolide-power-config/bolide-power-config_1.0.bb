@@ -1,22 +1,37 @@
 SUMMARY = "BolideOS Power Configuration"
-DESCRIPTION = "Boot-time power optimizations: CPU governor, autosleep, \
-LPM deep sleep, CPU offlining, journald limits, and suspend-helper. \
-Applies to all watch targets."
+DESCRIPTION = "Boot-time power optimizations and reversible subsystem \
+lifecycle bundles for Beluga."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COREBASE}/meta/COPYING.MIT;md5=3da9cfbcb788c80a0384361b4de20420"
 
 SRC_URI = " \
     file://power-optimize.sh \
     file://bolide-power-optimize.service \
+    file://bolide-hardware@.service \
+    file://bolide-subsystem@.service \
+    file://bolide-subsystemctl.sh \
+    file://bolide-android-oneshot.sh \
+    file://subsystems.conf \
+    file://10-bolide-user.preset \
     file://suspend-helper.sh \
     file://suspend-helper.service \
-    file://disable-vendor-hals.sh \
-    file://disable-vendor-hals.service \
-    file://00-power.conf \
+    file://suspend-policy.conf \
+    file://powerd-deps.conf \
+    file://wlan-deps.conf \
+    file://connman-deps.conf \
+    file://wpa-supplicant-deps.conf \
+    file://bluebinder-deps.conf \
+    file://bluetooth-deps.conf \
+    file://sensorfwd-deps.conf \
+    file://pulseaudio-user-deps.conf \
+    file://pulseaudio-socket-user-deps.conf \
+    file://ngfd-user-deps.conf \
+    file://mpris-user-deps.conf \
     file://99-power.conf \
+    file://20-bolide-audio-autoload.conf \
 "
 
-inherit systemd
+inherit bolide-systemd-safe
 
 S = "${WORKDIR}/sources"
 UNPACKDIR = "${S}"
@@ -24,30 +39,31 @@ UNPACKDIR = "${S}"
 SYSTEMD_SERVICE:${PN} = " \
     bolide-power-optimize.service \
     suspend-helper.service \
-    disable-vendor-hals.service \
 "
 
 do_install() {
-    # Power optimization script
     install -d ${D}${libexecdir}
     install -m 0755 ${UNPACKDIR}/power-optimize.sh ${D}${libexecdir}/bolide-power-optimize
+    install -m 0755 ${UNPACKDIR}/bolide-subsystemctl.sh ${D}${libexecdir}/bolide-subsystemctl
+    install -m 0755 ${UNPACKDIR}/bolide-android-oneshot.sh ${D}${libexecdir}/bolide-android-oneshot
     install -m 0755 ${UNPACKDIR}/suspend-helper.sh ${D}${libexecdir}/bolide-suspend-helper
-    install -m 0755 ${UNPACKDIR}/disable-vendor-hals.sh ${D}${libexecdir}/bolide-disable-vendor-hals
 
-    # Systemd services
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${UNPACKDIR}/bolide-power-optimize.service ${D}${systemd_system_unitdir}/
+    install -m 0644 ${UNPACKDIR}/bolide-hardware@.service ${D}${systemd_system_unitdir}/
+    install -m 0644 ${UNPACKDIR}/bolide-subsystem@.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${UNPACKDIR}/suspend-helper.service ${D}${systemd_system_unitdir}/
-    install -m 0644 ${UNPACKDIR}/disable-vendor-hals.service ${D}${systemd_system_unitdir}/
 
-    # Journald drop-in for power savings
-    install -d ${D}${sysconfdir}/systemd/journald.conf.d
-    install -m 0644 ${UNPACKDIR}/00-power.conf ${D}${sysconfdir}/systemd/journald.conf.d/
+    install -d ${D}${sysconfdir}/bolide
+    install -m 0644 ${UNPACKDIR}/subsystems.conf ${D}${sysconfdir}/bolide/
+    install -m 0644 ${UNPACKDIR}/suspend-policy.conf ${D}${sysconfdir}/bolide/
 
-    # Mask services that waste power on watches (max battery profile)
-    # NOTE: Do NOT mask iptables.service or systemd-networkd.service here —
-    # their package postinstall scripts need to run during image build.
-    # Those are masked at runtime by the power-optimize script instead.
+    install -d ${D}${systemd_unitdir}/user-preset
+    install -m 0644 ${UNPACKDIR}/10-bolide-user.preset \
+        ${D}${systemd_unitdir}/user-preset/
+
+    # Keep only permanent, manager-correct masks here. Optional subsystems are
+    # disabled in their recipes and remain startable through the bundle units.
     install -d ${D}${sysconfdir}/systemd/system
     for svc in \
         ofono.service \
@@ -55,41 +71,99 @@ do_install() {
         serial-getty@ttyHSL0.service \
         serial-getty@ttyMSM0.service \
         serial-getty@ttyS0.service \
-        polkit.service \
-        profiled.service \
-        ngfd.service \
-        obexd.service \
-        mpris-proxy.service \
         systemd-tmpfiles-clean.timer \
-        sensorfwd.service \
-        bluetooth.service \
-        bluebinder.service \
-        connman.service \
-        wpa_supplicant.service \
     ; do
         ln -sf /dev/null ${D}${sysconfdir}/systemd/system/$svc
     done
 
-    # Sysctl drop-in for VM power tuning
     install -d ${D}${sysconfdir}/sysctl.d
     install -m 0644 ${UNPACKDIR}/99-power.conf ${D}${sysconfdir}/sysctl.d/
 
-    # Mask user services (asteroid-btsyncd: BT sync daemon, useless with BT off)
+    install -d ${D}${sysconfdir}/modprobe.d
+    install -m 0644 ${UNPACKDIR}/20-bolide-audio-autoload.conf \
+        ${D}${sysconfdir}/modprobe.d/
+
     install -d ${D}${sysconfdir}/systemd/user
     ln -sf /dev/null ${D}${sysconfdir}/systemd/user/asteroid-btsyncd.service
+
+    install -d ${D}${systemd_system_unitdir}/bolide-powerd.service.d
+    install -m 0644 ${UNPACKDIR}/powerd-deps.conf \
+        ${D}${systemd_system_unitdir}/bolide-powerd.service.d/10-no-boot-radio.conf
+
+    install -d ${D}${systemd_system_unitdir}/wlan-module-load.service.d
+    install -m 0644 ${UNPACKDIR}/wlan-deps.conf \
+        ${D}${systemd_system_unitdir}/wlan-module-load.service.d/10-bolide-bundle.conf
+
+    install -d ${D}${systemd_system_unitdir}/connman.service.d
+    install -m 0644 ${UNPACKDIR}/connman-deps.conf \
+        ${D}${systemd_system_unitdir}/connman.service.d/10-bolide-bundle.conf
+
+    install -d ${D}${systemd_system_unitdir}/wpa_supplicant.service.d
+    install -m 0644 ${UNPACKDIR}/wpa-supplicant-deps.conf \
+        ${D}${systemd_system_unitdir}/wpa_supplicant.service.d/10-bolide-bundle.conf
+
+    install -d ${D}${systemd_system_unitdir}/bluebinder.service.d
+    install -m 0644 ${UNPACKDIR}/bluebinder-deps.conf \
+        ${D}${systemd_system_unitdir}/bluebinder.service.d/10-bolide-bundle.conf
+
+    install -d ${D}${systemd_system_unitdir}/bluetooth.service.d
+    install -m 0644 ${UNPACKDIR}/bluetooth-deps.conf \
+        ${D}${systemd_system_unitdir}/bluetooth.service.d/10-bolide-bundle.conf
+
+    install -d ${D}${systemd_system_unitdir}/sensorfwd.service.d
+    install -m 0644 ${UNPACKDIR}/sensorfwd-deps.conf \
+        ${D}${systemd_system_unitdir}/sensorfwd.service.d/10-bolide-bundle.conf
+
+    install -d ${D}${systemd_user_unitdir}/pulseaudio.service.d
+    install -m 0644 ${UNPACKDIR}/pulseaudio-user-deps.conf \
+        ${D}${systemd_user_unitdir}/pulseaudio.service.d/10-bolide-hardware.conf
+
+    install -d ${D}${systemd_user_unitdir}/pulseaudio.socket.d
+    install -m 0644 ${UNPACKDIR}/pulseaudio-socket-user-deps.conf \
+        ${D}${systemd_user_unitdir}/pulseaudio.socket.d/10-bolide-stop-when-unneeded.conf
+
+    install -d ${D}${systemd_user_unitdir}/ngfd.service.d
+    install -m 0644 ${UNPACKDIR}/ngfd-user-deps.conf \
+        ${D}${systemd_user_unitdir}/ngfd.service.d/10-bolide-hardware.conf
+
+    install -d ${D}${systemd_user_unitdir}/mpris-proxy.service.d
+    install -m 0644 ${UNPACKDIR}/mpris-user-deps.conf \
+        ${D}${systemd_user_unitdir}/mpris-proxy.service.d/10-bolide-hardware.conf
+
 }
 
 FILES:${PN} = " \
     ${libexecdir}/bolide-power-optimize \
+    ${libexecdir}/bolide-subsystemctl \
+    ${libexecdir}/bolide-android-oneshot \
     ${libexecdir}/bolide-suspend-helper \
-    ${libexecdir}/bolide-disable-vendor-hals \
     ${systemd_system_unitdir}/bolide-power-optimize.service \
+    ${systemd_system_unitdir}/bolide-hardware@.service \
+    ${systemd_system_unitdir}/bolide-subsystem@.service \
     ${systemd_system_unitdir}/suspend-helper.service \
-    ${systemd_system_unitdir}/disable-vendor-hals.service \
-    ${sysconfdir}/systemd/journald.conf.d/00-power.conf \
+    ${systemd_system_unitdir}/bolide-powerd.service.d/ \
+    ${systemd_system_unitdir}/wlan-module-load.service.d/ \
+    ${systemd_system_unitdir}/connman.service.d/ \
+    ${systemd_system_unitdir}/wpa_supplicant.service.d/ \
+    ${systemd_system_unitdir}/bluebinder.service.d/ \
+    ${systemd_system_unitdir}/bluetooth.service.d/ \
+    ${systemd_system_unitdir}/sensorfwd.service.d/ \
+    ${systemd_user_unitdir}/pulseaudio.service.d/ \
+    ${systemd_user_unitdir}/pulseaudio.socket.d/ \
+    ${systemd_user_unitdir}/ngfd.service.d/ \
+    ${systemd_user_unitdir}/mpris-proxy.service.d/ \
+    ${sysconfdir}/bolide/ \
     ${sysconfdir}/sysctl.d/99-power.conf \
+    ${sysconfdir}/modprobe.d/20-bolide-audio-autoload.conf \
     ${sysconfdir}/systemd/system/ \
     ${sysconfdir}/systemd/user/ \
+    ${systemd_unitdir}/user-preset/ \
+"
+
+CONFFILES:${PN} = " \
+    ${sysconfdir}/bolide/subsystems.conf \
+    ${sysconfdir}/bolide/suspend-policy.conf \
+    ${sysconfdir}/modprobe.d/20-bolide-audio-autoload.conf \
 "
 
 RDEPENDS:${PN} = "systemd dbus"

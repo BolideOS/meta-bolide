@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply Bolide user lifecycle transaction
+After=dbus.service systemd-logind.service mce.service bolide-powerd.service
+Wants=mce.service bolide-powerd.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-user-lifecyclectl consume-request
+TimeoutStartSec=480

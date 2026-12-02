@@ -1,0 +1,373 @@
+From ff5a3b486a5d84d6e50536ae3816455c48f3550e Mon Sep 17 00:00:00 2001
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Sun, 22 Nov 2026 12:52:02 -0800
+Subject: [PATCH] Apply BolideOS accessibility scale settings
+
+Use the shared org.bolide.ui singleton for common text sizes, touch-target
+minimums, font selection, and text-dependent layout.
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/controls/qml/IconButton.qml      | 3 ++-
+ src/controls/qml/IntSelector.qml     | 3 ++-
+ src/controls/qml/Label.qml           | 6 +++++-
+ src/controls/qml/ListItem.qml        | 5 +++--
+ src/controls/qml/ListRow.qml         | 5 +++--
+ src/controls/qml/OptionCycler.qml    | 5 +++--
+ src/controls/qml/PageHeader.qml      | 7 ++++---
+ src/controls/qml/RemorseTimer.qml    | 7 ++++---
+ src/controls/qml/SpinnerDelegate.qml | 3 ++-
+ src/controls/qml/StatusPage.qml      | 3 ++-
+ src/controls/qml/Switch.qml          | 3 ++-
+ src/controls/qml/TextArea.qml        | 1 +
+ src/controls/qml/TextBase.qml        | 9 ++++++---
+ src/controls/qml/TextField.qml       | 1 +
+ 14 files changed, 40 insertions(+), 21 deletions(-)
+
+diff --git a/src/controls/qml/IconButton.qml b/src/controls/qml/IconButton.qml
+index 46eef27..2783b14 100644
+--- a/src/controls/qml/IconButton.qml
++++ b/src/controls/qml/IconButton.qml
+@@ -18,6 +18,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype IconButton
+@@ -63,7 +64,7 @@ MouseArea {
+     /*! The name of the icon */
+     property alias iconName: icon.name
+ 
+-    width: Dims.l(20)
++    width: UiScale.controlPx(Dims.l(20))
+     height: width
+ 
+     Icon {
+diff --git a/src/controls/qml/IntSelector.qml b/src/controls/qml/IntSelector.qml
+index 23a9684..fe34ed2 100644
+--- a/src/controls/qml/IntSelector.qml
++++ b/src/controls/qml/IntSelector.qml
+@@ -21,6 +21,7 @@
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
+ import QtGraphicalEffects 1.15
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype IntSelector
+@@ -193,7 +194,7 @@ ListRow {
+             text: value + unitMarker
+             font {
+                 pixelSize: dragArea.tracking ? labelFontSize * 1.4 : labelFontSize * 1.1
+-                family: "Noto Sans SemiCondensed"
++                family: UiScale.fontFamily.length > 0 ? UiScale.fontFamily : "Noto Sans SemiCondensed"
+                 bold: true
+             }
+             horizontalAlignment: Text.AlignHCenter
+diff --git a/src/controls/qml/Label.qml b/src/controls/qml/Label.qml
+index ddfe7c8..71111c8 100644
+--- a/src/controls/qml/Label.qml
++++ b/src/controls/qml/Label.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+    \qmltype Label
+@@ -55,7 +56,10 @@ import org.asteroid.controls 1.0
+ */
+ Text {
+     color: "white"
+-    font.pixelSize: Dims.defaultFontSize
++    font {
++        family: UiScale.fontFamily
++        pixelSize: UiScale.textPx(Dims.defaultFontSize)
++    }
+     elide: Text.ElideRight
+     clip: true
+ }
+diff --git a/src/controls/qml/ListItem.qml b/src/controls/qml/ListItem.qml
+index 3c1423c..392ba8f 100644
+--- a/src/controls/qml/ListItem.qml
++++ b/src/controls/qml/ListItem.qml
+@@ -19,6 +19,7 @@
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
+ import org.asteroid.utils 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype ListItem
+@@ -74,12 +75,12 @@ Item {
+     /*! size of the icon/s */
+     property int iconSize: height - Dims.h(6)
+     /*! size of the label text */
+-    property int labelFontSize: Dims.l(9)
++    property int labelFontSize: UiScale.textPx(Dims.l(9))
+     /*! forward the clicked() signal to parent */
+     signal clicked()
+ 
+     width: parent.width
+-    height: Dims.h(21)
++    height: UiScale.controlPx(Dims.h(21))
+ 
+     HighlightBar {
+         id: highlight
+diff --git a/src/controls/qml/ListRow.qml b/src/controls/qml/ListRow.qml
+index cdcbc70..0674a73 100644
+--- a/src/controls/qml/ListRow.qml
++++ b/src/controls/qml/ListRow.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype ListRow
+@@ -110,10 +111,10 @@ Item {
+     property int rowMargin: Dims.w(15)
+ 
+     /*! Size of the right-side action widget */
+-    property int iconSize: Dims.l(20)
++    property int iconSize: UiScale.controlPx(Dims.l(20))
+ 
+     /*! Base font size for label text */
+-    property int labelFontSize: Dims.l(6)
++    property int labelFontSize: UiScale.textPx(Dims.l(6))
+ 
+     /*! Default width is parent width */
+     width: parent.width
+diff --git a/src/controls/qml/OptionCycler.qml b/src/controls/qml/OptionCycler.qml
+index e37484e..df41ca9 100644
+--- a/src/controls/qml/OptionCycler.qml
++++ b/src/controls/qml/OptionCycler.qml
+@@ -16,6 +16,7 @@
+  */
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype OptionCycler
+@@ -70,7 +71,7 @@ ListRow {
+         Size of the value label text. One step larger than \l labelFontSize to
+         distinguish the operator value from the informational description.
+     */
+-    property int valueFontSize: Dims.l(7)
++    property int valueFontSize: UiScale.textPx(Dims.l(7))
+ 
+     onClicked: {
+         var currentIndex = valueArray.indexOf(currentValue)
+@@ -95,7 +96,7 @@ ListRow {
+             width: parent.width
+             font {
+                 pixelSize: valueFontSize
+-                family: "Noto Sans SemiCondensed"
++                family: UiScale.fontFamily.length > 0 ? UiScale.fontFamily : "Noto Sans SemiCondensed"
+                 bold: true
+             }
+             horizontalAlignment: Text.AlignHCenter
+diff --git a/src/controls/qml/PageHeader.qml b/src/controls/qml/PageHeader.qml
+index 075dd5d..90401c8 100644
+--- a/src/controls/qml/PageHeader.qml
++++ b/src/controls/qml/PageHeader.qml
+@@ -19,6 +19,7 @@
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
+ import org.asteroid.utils 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype PageHeader
+@@ -53,7 +54,7 @@ Item {
+     /*! The text to display. */
+     property alias text: title.text
+ 
+-    height: Dims.h(20)
++    height: Math.max(Dims.h(20), UiScale.textPx(Dims.l(7)) * 2.2)
+     anchors {
+         top: parent.top
+         left: parent.left
+@@ -72,11 +73,11 @@ Item {
+     Label {
+         id: title
+ 
+-        height: Dims.h(20)
++        height: parent.height
+         anchors.centerIn: parent
+         font {
+             styleName: "SemiCondensed Light"
+-            pixelSize: Dims.l(7)
++            pixelSize: UiScale.textPx(Dims.l(7))
+         }
+         verticalAlignment: Text.AlignVCenter
+         horizontalAlignment: Text.AlignHCenter
+diff --git a/src/controls/qml/RemorseTimer.qml b/src/controls/qml/RemorseTimer.qml
+index 8946ef2..abeda0c 100644
+--- a/src/controls/qml/RemorseTimer.qml
++++ b/src/controls/qml/RemorseTimer.qml
+@@ -30,6 +30,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype RemorseTimer
+@@ -167,7 +168,7 @@ Rectangle {
+         id: countdownLabel
+         anchors.centerIn: countdownArc
+         font {
+-            pixelSize: Dims.l(18)
++            pixelSize: UiScale.textPx(Dims.l(18))
+             styleName: "SemiBoldCondensed"
+         }
+         color: "#ffffff"
+@@ -182,7 +183,7 @@ Rectangle {
+             bottom: countdownArc.top
+             bottomMargin: Dims.l(1)
+         }
+-        font.pixelSize: Dims.l(6)
++        font.pixelSize: UiScale.textPx(Dims.l(6))
+         color: "#ffffff"
+         text: action
+     }
+@@ -194,7 +195,7 @@ Rectangle {
+             top: countdownArc.bottom
+             topMargin: Dims.l(1)
+         }
+-        font.pixelSize: Dims.l(6)
++        font.pixelSize: UiScale.textPx(Dims.l(6))
+         color: "#ffffff"
+     }
+ 
+diff --git a/src/controls/qml/SpinnerDelegate.qml b/src/controls/qml/SpinnerDelegate.qml
+index ff94b0f..11d154f 100644
+--- a/src/controls/qml/SpinnerDelegate.qml
++++ b/src/controls/qml/SpinnerDelegate.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype SpinnerDelegate
+@@ -90,7 +91,7 @@ Label {
+     property bool isCurr: isCircularSpinner ? PathView.isCurrentItem : ListView.isCurrentItem
+ 
+     width: isCircularSpinner ? PathView.view.width : ListView.view.width
+-    height: Dims.h(10)
++    height: Math.max(Dims.h(10), UiScale.textPx(Dims.defaultFontSize) * 1.1)
+ 
+     function zeroPadding(x) {
+         if (x<10) return "0"+x;
+diff --git a/src/controls/qml/StatusPage.qml b/src/controls/qml/StatusPage.qml
+index 3499623..cb7d881 100644
+--- a/src/controls/qml/StatusPage.qml
++++ b/src/controls/qml/StatusPage.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ 
+ /*!
+@@ -83,7 +84,7 @@ Item {
+ 
+     Label {
+         id: statusLabel
+-        font.pixelSize: Dims.l(5)
++        font.pixelSize: UiScale.textPx(Dims.l(5))
+         horizontalAlignment: Text.AlignHCenter
+         verticalAlignment: Text.AlignVCenter
+         wrapMode: Text.Wrap
+diff --git a/src/controls/qml/Switch.qml b/src/controls/qml/Switch.qml
+index a28ebfe..bfaaa2e 100644
+--- a/src/controls/qml/Switch.qml
++++ b/src/controls/qml/Switch.qml
+@@ -18,6 +18,7 @@
+ 
+ import QtQuick 2.5
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ /*!
+     \qmltype Switch
+@@ -62,7 +63,7 @@ import org.asteroid.controls 1.0
+ Item {
+     property bool checked
+ 
+-    width: Dims.l(30)
++    width: UiScale.controlPx(Dims.l(30))
+     height: width
+ 
+     Icon {
+diff --git a/src/controls/qml/TextArea.qml b/src/controls/qml/TextArea.qml
+index 720fac8..fcf4b2a 100644
+--- a/src/controls/qml/TextArea.qml
++++ b/src/controls/qml/TextArea.qml
+@@ -101,6 +101,7 @@ TextBase {
+         cursorVisible: activeFocus
+         height: Math.max(implicitHeight, 60)
+         font.pixelSize: textArea.fontPixelSize
++        font.family: textArea.fontFamily
+         selectionColor: Qt.rgba(1.0, 1.0, 1.0, 0.5)
+         selectedTextColor: Qt.rgba(0.0, 0.0, 0.0, 0.8)
+         selectByMouse: true
+diff --git a/src/controls/qml/TextBase.qml b/src/controls/qml/TextBase.qml
+index 4e4aa8f..defbe74 100644
+--- a/src/controls/qml/TextBase.qml
++++ b/src/controls/qml/TextBase.qml
+@@ -29,19 +29,21 @@
+ 
+ import QtQuick 2.9
+ import QtQuick.VirtualKeyboard 2.1
++import org.bolide.ui 1.0
+ 
+ FocusScope {
+     id: textBase
+ 
+     property var editor
+     property bool previewTextActive: !editor.activeFocus && text.length === 0
+-    property int fontPixelSize: 32
++    property real fontPixelSize: UiScale.textPx(32)
++    property string fontFamily: UiScale.fontFamily
+     property string previewText
+     property int enterKeyAction: EnterKeyAction.None
+     property string enterKeyText
+     property bool enterKeyEnabled: enterKeyAction === EnterKeyAction.None || editor.text.length > 0 || editor.inputMethodComposing
+ 
+-    implicitHeight: editor.height + 12
++    implicitHeight: UiScale.controlPx(editor.height + 12)
+ 
+     signal enterKeyClicked
+ 
+@@ -65,7 +67,8 @@ FocusScope {
+         color: "#a0a1a2"
+         visible: previewTextActive
+         text: textBase.previewText
+-        font.pixelSize: 28
++        font.pixelSize: UiScale.textPx(28)
++        font.family: textBase.fontFamily
+         anchors { left: parent.left; right: parent.right; margins: 12 }
+ 
+     }
+diff --git a/src/controls/qml/TextField.qml b/src/controls/qml/TextField.qml
+index 9f52652..0414203 100644
+--- a/src/controls/qml/TextField.qml
++++ b/src/controls/qml/TextField.qml
+@@ -114,6 +114,7 @@ TextBase {
+             cursorVisible: activeFocus
+             passwordCharacter: "\u2022"
+             font.pixelSize: textField.fontPixelSize
++            font.family: textField.fontFamily
+             selectionColor: Qt.rgba(0.0, 0.0, 0.0, 0.15)
+             selectedTextColor: color
+             selectByMouse: true

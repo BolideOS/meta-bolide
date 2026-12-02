@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the Week profile user session warm and display-off
+After=dbus.service systemd-logind.service mce.service bolide-powerd.service bolide-user-lifecycle-init.service
+Wants=mce.service bolide-powerd.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-user-lifecyclectl warm-week
+TimeoutStartSec=120
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

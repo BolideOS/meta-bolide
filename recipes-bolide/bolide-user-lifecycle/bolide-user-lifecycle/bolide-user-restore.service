@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore Bolide user manager and compositor
+After=dbus.service systemd-logind.service mce.service bolide-powerd.service
+Wants=mce.service bolide-powerd.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-user-lifecyclectl restore
+TimeoutStartSec=480

@@ -1,0 +1,73 @@
+Subject: [PATCH] Publish fresh HR events and keep step counter timestamps
+
+The base D-Bus adaptor disables signal auto-relaying, and the HR channel
+only writes to its socket. Relay its declared signal explicitly, including
+the first real event after a fresh start even when its BPM has not changed.
+Preserve the HAL observation time in the step channel's cached property.
+
+Upstream-Status: Pending
+
+--- a/sensors/hrmsensor/hrmsensor.cpp
++++ b/sensors/hrmsensor/hrmsensor.cpp
+@@ -93,6 +93,7 @@ bool HrmSensorChannel::start()
+     sensordLogD() << "Starting HrmSensorChannel";
+ 
+     if (AbstractSensorChannel::start()) {
++        awaitingFirstEvent_ = true;
+         marshallingBin_->start();
+         filterBin_->start();
+         hrmAdaptor_->startSensor();
+@@ -114,10 +115,15 @@ bool HrmSensorChannel::stop()
+ 
+ void HrmSensorChannel::emitData(const HeartRateData& value)
+ {
+-    if (value.bpm_ != previousValue_.bpm_ || value.status_ != previousValue_.status_) {
+-        previousValue_.bpm_ = value.bpm_;
+-        previousValue_.status_ = value.status_;
++    if (!running() || value.timestamp_ <= previousValue_.timestamp_)
++        return;
+ 
++    const bool notify = awaitingFirstEvent_ || value.bpm_ != previousValue_.bpm_
++        || value.status_ != previousValue_.status_;
++    previousValue_ = value;
++    awaitingFirstEvent_ = false;
++    if (notify) {
+         writeToClients((const void*)(&value), sizeof(value));
++        emit HeartRateChanged(HeartRate(value));
+     }
+ }
+--- a/sensors/hrmsensor/hrmsensor.h
++++ b/sensors/hrmsensor/hrmsensor.h
+@@ -89,6 +89,7 @@ protected:
+ 
+ private:
+     HeartRateData                 previousValue_;
++    bool                          awaitingFirstEvent_ = true;
+     Bin*                          filterBin_;
+     Bin*                          marshallingBin_;
+     DeviceAdaptor*                hrmAdaptor_;
+--- a/sensors/hrmsensor/hrmsensor_a.cpp
++++ b/sensors/hrmsensor/hrmsensor_a.cpp
+@@ -30,6 +30,8 @@
+ HrmSensorChannelAdaptor::HrmSensorChannelAdaptor(QObject* parent) :
+     AbstractSensorChannelAdaptor(parent)
+ {
++    connect(parent, SIGNAL(HeartRateChanged(HeartRate)),
++            this, SIGNAL(HeartRateChanged(HeartRate)));
+ }
+ 
+ HeartRate HrmSensorChannelAdaptor::heartRate() const
+--- a/sensors/stepcountersensor/stepcountersensor.cpp
++++ b/sensors/stepcountersensor/stepcountersensor.cpp
+@@ -115,8 +115,9 @@ bool StepCounterSensorChannel::stop()
+ 
+ void StepCounterSensorChannel::emitData(const TimedUnsigned& value)
+ {
+-    if (value.value_ != previousValue_.value_) {
+-        previousValue_.value_ = value.value_;
++    const bool changed = value.value_ != previousValue_.value_;
++    previousValue_ = value;
++    if (changed) {
+ 
+         writeToClients((const void*)(&value), sizeof(value));
+     }

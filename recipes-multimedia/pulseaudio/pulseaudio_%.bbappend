@@ -10,6 +10,13 @@ set_cfg_value () {
         fi
 }
 
-do_compile:append () {
-        set_cfg_value src/pulse/client.conf autospawn no
+SYSTEMD_AUTO_ENABLE:${PN}-server = "disable"
+
+do_install:append() {
+        set_cfg_value ${D}${sysconfdir}/pulse/client.conf autospawn no
+
+        rm -f ${D}${systemd_user_unitdir}/default.target.wants/pulseaudio.service
+        rm -f ${D}${systemd_user_unitdir}/sockets.target.wants/pulseaudio.socket
+        rm -f ${D}${sysconfdir}/systemd/user/default.target.wants/pulseaudio.service
+        rm -f ${D}${sysconfdir}/systemd/user/sockets.target.wants/pulseaudio.socket
 }

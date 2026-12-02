@@ -1,0 +1,24 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Keep music metadata rows readable when text grows
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/main.qml | 5 +++--
+
+diff --git a/src/main.qml b/src/main.qml
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -19,1 +19,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -90,1 +91,1 @@
+-            height: Dims.h(10)
++            height: Math.max(Dims.h(10), UiScale.textPx(Dims.defaultFontSize) * 1.2)
+@@ -106,1 +107,1 @@
+-            height: Dims.h(10)
++            height: Math.max(Dims.h(10), UiScale.textPx(Dims.defaultFontSize) * 1.2)
+@@ -131,1 +132,1 @@
+-            width: Dims.w(40)
++            width: UiScale.controlPx(Dims.w(40))

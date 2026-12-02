@@ -1,0 +1,43 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Apply shared UI scaling to alarm clock text
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ alarmclock/AlarmListItem.qml | 3 ++-
+ alarmclock/DayButton.qml     | 3 ++-
+ alarmpresenter/main.qml      | 5 +++--
+
+diff --git a/alarmclock/AlarmListItem.qml b/alarmclock/AlarmListItem.qml
+--- a/alarmclock/AlarmListItem.qml
++++ b/alarmclock/AlarmListItem.qml
+@@ -21,1 +21,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -111,1 +112,1 @@
+-            font.pixelSize: use12H ? Dims.l(13) : Dims.l(15)
++            font.pixelSize: UiScale.textPx(use12H ? Dims.l(13) : Dims.l(15))
+diff --git a/alarmclock/DayButton.qml b/alarmclock/DayButton.qml
+--- a/alarmclock/DayButton.qml
++++ b/alarmclock/DayButton.qml
+@@ -20,1 +20,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -36,1 +37,1 @@
+-        font.pixelSize: parent.height*0.3
++        font.pixelSize: UiScale.textPx(parent.height*0.3)
+diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
+--- a/alarmpresenter/main.qml
++++ b/alarmpresenter/main.qml
+@@ -24,1 +24,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -84,1 +85,1 @@
+-                font.pixelSize = Dims.l(8)
++                font.pixelSize = UiScale.textPx(Dims.l(8))
+@@ -88,1 +89,1 @@
+-                font.pixelSize = Dims.l(15)
++                font.pixelSize = UiScale.textPx(Dims.l(15))

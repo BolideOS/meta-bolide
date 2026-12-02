@@ -1,0 +1,14 @@
+[Unit]
+Description=Bolide hardware lifecycle for %I
+After=local-fs.target android-init.service
+Requires=android-init.service
+StopWhenUnneeded=yes
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-subsystemctl hardware-start %i
+ExecStop=/usr/libexec/bolide-subsystemctl hardware-stop %i
+RemainAfterExit=yes
+TimeoutStartSec=90
+TimeoutStopSec=60

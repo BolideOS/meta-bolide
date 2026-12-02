@@ -1,0 +1,24 @@
+From: BolideOS maintainers
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Apply shared UI scaling to timer labels
+
+Upstream-Status: Inappropriate [BolideOS-specific user preference integration]
+---
+ src/main.qml | 7 ++++---
+
+diff --git a/src/main.qml b/src/main.qml
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -21,1 +21,2 @@
+-import org.asteroid.controls 1.0
++import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+@@ -120,1 +121,1 @@
+-        font.pixelSize: Dims.l(6.4)
++        font.pixelSize: UiScale.textPx(Dims.l(6.4))
+@@ -133,1 +134,1 @@
+-        font.pixelSize: Dims.l(6.4)
++        font.pixelSize: UiScale.textPx(Dims.l(6.4))
+@@ -146,1 +147,1 @@
+-        font.pixelSize: Dims.l(6.4)
++        font.pixelSize: UiScale.textPx(Dims.l(6.4))
