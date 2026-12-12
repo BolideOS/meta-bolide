@@ -9,7 +9,7 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=84dcc94da3adb52b53ae4fa38fe49e5d"
 SRC_URI = "git://github.com/BolideOS/bolide-calendar.git;protocol=https;branch=main"
 # Pinned to a published commit so parsing needs no ls-remote. Local builds
 # override the source through EXTERNALSRC (local.conf).
-SRCREV = "4acf3680a132050747f4e44a4925c21c370d7b85"
+SRCREV = "8d2fbdec382e31e3f2c2e99e92d84db994bb82af"
 PV = "0.1+git${SRCPV}"
 
 require ../bolide-app.inc
