@@ -1,0 +1,462 @@
+Subject: [PATCH] lipstick: add opt-in native compositor power control
+
+Upstream-Status: Pending
+
+The receiver remains dormant for stock MCE callers. A native grant is
+
+bound to the unique D-Bus name currently owning org.bolideos.powerd and
+
+permits that same connection to provide com.nokia.mce compatibility.
+Foreign MCE owners and owner loss revoke it fail-closed. The optional frame signal
+
+is CLOCK_MONOTONIC instrumentation only, not proof of optical presentation.
+
+diff --git i/src/compositor/bolidecompositorpoweradaptor.cpp w/src/compositor/bolidecompositorpoweradaptor.cpp
+new file mode 100644
+index 0000000..b5ea291
+--- /dev/null
++++ w/src/compositor/bolidecompositorpoweradaptor.cpp
+@@ -0,0 +1,212 @@
++#include "bolidecompositorpoweradaptor.h"
++
++#include "lipstickcompositor.h"
++
++#include <QDBusConnection>
++#include <QDBusConnectionInterface>
++#include <QDBusReply>
++#include <QDBusServiceWatcher>
++#include <QQuickWindow>
++
++#include <time.h>
++
++namespace {
++
++const auto kPowerdService = QStringLiteral("org.bolideos.powerd");
++const auto kMceService = QStringLiteral("com.nokia.mce");
++
++}
++
++BolideCompositorPowerAdaptor::BolideCompositorPowerAdaptor(
++    LipstickCompositor *parent, QQuickWindow *window)
++    : QDBusAbstractAdaptor(parent)
++    , m_serviceWatcher(new QDBusServiceWatcher(
++        kPowerdService,
++        QDBusConnection::systemBus(),
++        QDBusServiceWatcher::WatchForOwnerChange,
++        this))
++    , m_grantEverAcquired(false)
++    , m_conflict(false)
++    , m_traceWake(false)
++    , m_framePending(false)
++    , m_window(window)
++{
++    m_serviceWatcher->addWatchedService(kMceService);
++    connect(
++        m_serviceWatcher, &QDBusServiceWatcher::serviceOwnerChanged,
++        this, &BolideCompositorPowerAdaptor::onServiceOwnerChanged);
++}
++
++BolideCompositorPowerAdaptor::~BolideCompositorPowerAdaptor()
++{
++    setTraceWakeEnabled(false);
++}
++
++bool BolideCompositorPowerAdaptor::AcquireDisplayControl(bool traceWake)
++{
++    return parent()->acquireDisplayControl(traceWake);
++}
++
++bool BolideCompositorPowerAdaptor::acquireDisplayControl(
++    const QDBusConnection &connection, const QString &sender, bool traceWake)
++{
++    if (m_conflict || !sender.startsWith(QLatin1Char(':')))
++        return false;
++
++    QString powerdOwner;
++    if (!callerOwnsPowerd(connection, sender, &powerdOwner)) {
++        if (!m_grantedSender.isEmpty() && sender == m_grantedSender)
++            enterConflict();
++        return false;
++    }
++
++    QDBusConnectionInterface *busInterface = connection.interface();
++    if (!busInterface)
++        return false;
++
++    // A replacement must wait for the former connection to actually exit.
++    if (!m_retiredSender.isEmpty()) {
++        const QDBusReply<bool> retiredRegistered =
++            busInterface->isServiceRegistered(m_retiredSender);
++        if (!retiredRegistered.isValid() || retiredRegistered.value())
++            return false;
++    }
++
++    const QDBusReply<bool> mceRegistered =
++        busInterface->isServiceRegistered(kMceService);
++    if (!mceRegistered.isValid()) {
++        if (!m_grantedSender.isEmpty())
++            enterConflict();
++        return false;
++    }
++    if (mceRegistered.value()) {
++        const QDBusReply<QString> mceOwner =
++            busInterface->serviceOwner(kMceService);
++        if (!mceOwner.isValid() || mceOwner.value() != powerdOwner) {
++            if (!m_grantedSender.isEmpty())
++                enterConflict();
++            return false;
++        }
++    }
++
++    if (!m_grantedSender.isEmpty() &&
++        (sender != m_grantedSender || powerdOwner != m_powerdOwner)) {
++        enterConflict();
++        return false;
++    }
++
++    m_grantEverAcquired = true;
++    m_retiredSender.clear();
++    m_grantedSender = sender;
++    m_powerdOwner = powerdOwner;
++    m_serviceWatcher->addWatchedService(sender);
++    setTraceWakeEnabled(traceWake);
++    return true;
++}
++
++bool BolideCompositorPowerAdaptor::authorizeDisplayWrite(
++    const QString &sender, bool enabled, bool traceFrame)
++{
++    if (!m_grantEverAcquired)
++        return !m_conflict && m_grantedSender.isEmpty();
++
++    if (m_conflict || m_grantedSender.isEmpty() ||
++        sender != m_grantedSender)
++        return false;
++
++    if (m_traceWake && traceFrame)
++        m_framePending = enabled;
++    return true;
++}
++
++bool BolideCompositorPowerAdaptor::callerOwnsPowerd(
++    const QDBusConnection &connection, const QString &caller,
++    QString *powerdOwner) const
++{
++    QDBusConnectionInterface *busInterface = connection.interface();
++    if (!busInterface)
++        return false;
++
++    const QDBusReply<QString> owner =
++        busInterface->serviceOwner(kPowerdService);
++    if (!owner.isValid() || owner.value() != caller)
++        return false;
++
++    if (powerdOwner)
++        *powerdOwner = owner.value();
++    return true;
++}
++
++void BolideCompositorPowerAdaptor::onServiceOwnerChanged(
++    const QString &name, const QString &oldOwner, const QString &newOwner)
++{
++    if (!m_grantEverAcquired)
++        return;
++
++    if (name == kMceService && !newOwner.isEmpty() &&
++        newOwner != m_powerdOwner) {
++        enterConflict();
++        return;
++    }
++    if (!m_grantedSender.isEmpty() &&
++        ((name == kPowerdService && oldOwner == m_powerdOwner &&
++          newOwner != m_powerdOwner) ||
++         (name == m_grantedSender && newOwner.isEmpty()))) {
++        m_retiredSender = m_grantedSender;
++        revokeGrant();
++    }
++}
++
++void BolideCompositorPowerAdaptor::enterConflict()
++{
++    m_conflict = true;
++    revokeGrant();
++}
++
++void BolideCompositorPowerAdaptor::revokeGrant()
++{
++    if (!m_grantedSender.isEmpty())
++        m_serviceWatcher->removeWatchedService(m_grantedSender);
++    m_grantedSender.clear();
++    m_powerdOwner.clear();
++    m_framePending = false;
++    setTraceWakeEnabled(false);
++}
++
++void BolideCompositorPowerAdaptor::setTraceWakeEnabled(bool enabled)
++{
++    if (m_traceWake == enabled)
++        return;
++
++    m_traceWake = enabled;
++    m_framePending = false;
++    if (enabled) {
++        m_frameConnection = connect(
++            m_window, &QQuickWindow::frameSwapped,
++            this, &BolideCompositorPowerAdaptor::onFrameSwapped);
++    } else if (m_frameConnection) {
++        QObject::disconnect(m_frameConnection);
++        m_frameConnection = QMetaObject::Connection();
++    }
++}
++
++void BolideCompositorPowerAdaptor::onFrameSwapped()
++{
++    if (!m_traceWake || !m_framePending || m_grantedSender.isEmpty())
++        return;
++
++    m_framePending = false;
++    struct timespec timestamp;
++    if (::clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0)
++        return;
++
++    const qlonglong monotonicNs =
++        static_cast<qlonglong>(timestamp.tv_sec) * 1000000000LL +
++        static_cast<qlonglong>(timestamp.tv_nsec);
++    emit FramePresented(monotonicNs);
++}
++
++LipstickCompositor *BolideCompositorPowerAdaptor::parent() const
++{
++    return static_cast<LipstickCompositor *>(QObject::parent());
++}
+diff --git i/src/compositor/bolidecompositorpoweradaptor.h w/src/compositor/bolidecompositorpoweradaptor.h
+new file mode 100644
+index 0000000..3e192d6
+--- /dev/null
++++ w/src/compositor/bolidecompositorpoweradaptor.h
+@@ -0,0 +1,63 @@
++#ifndef BOLIDECOMPOSITORPOWERADAPTOR_H
++#define BOLIDECOMPOSITORPOWERADAPTOR_H
++
++#include <QDBusAbstractAdaptor>
++#include <QMetaObject>
++#include <QPointer>
++#include <QString>
++
++class LipstickCompositor;
++class QDBusServiceWatcher;
++class QDBusConnection;
++class QQuickWindow;
++
++class BolideCompositorPowerAdaptor : public QDBusAbstractAdaptor
++{
++    Q_OBJECT
++    Q_CLASSINFO("D-Bus Interface", "org.bolideos.Compositor.Power1")
++
++public:
++    BolideCompositorPowerAdaptor(
++        LipstickCompositor *parent, QQuickWindow *window);
++    ~BolideCompositorPowerAdaptor();
++
++    bool authorizeDisplayWrite(
++        const QString &sender, bool enabled, bool traceFrame);
++    bool acquireDisplayControl(
++        const QDBusConnection &connection,
++        const QString &sender, bool traceWake);
++
++public Q_SLOTS:
++    bool AcquireDisplayControl(bool traceWake);
++
++Q_SIGNALS:
++    void FramePresented(qlonglong monotonicNs);
++
++private Q_SLOTS:
++    void onServiceOwnerChanged(
++        const QString &name, const QString &oldOwner, const QString &newOwner);
++    void onFrameSwapped();
++
++private:
++    LipstickCompositor *parent() const;
++
++    bool callerOwnsPowerd(
++        const QDBusConnection &connection, const QString &caller,
++        QString *powerdOwner) const;
++    void enterConflict();
++    void revokeGrant();
++    void setTraceWakeEnabled(bool enabled);
++
++    QDBusServiceWatcher *m_serviceWatcher;
++    QString m_grantedSender;
++    QString m_powerdOwner;
++    QString m_retiredSender;
++    bool m_grantEverAcquired;
++    bool m_conflict;
++    bool m_traceWake;
++    bool m_framePending;
++    QMetaObject::Connection m_frameConnection;
++    QPointer<QQuickWindow> m_window;
++};
++
++#endif
+diff --git i/src/compositor/compositor.pri w/src/compositor/compositor.pri
+index 44d6a22..2750f35 100644
+--- i/src/compositor/compositor.pri
++++ w/src/compositor/compositor.pri
+@@ -10,6 +10,7 @@ PUBLICHEADERS += \
+     $$PWD/windowmodel.h \
+ 
+ HEADERS += \
++    $$PWD/bolidecompositorpoweradaptor.h \
+     $$PWD/windowpixmapitem.h \
+     $$PWD/lipstickrecorder.h \
+     $$PWD/hwcrenderstage.h \
+@@ -17,6 +18,7 @@ HEADERS += \
+ 
+ SOURCES += \
+     $$PWD/lipstickcompositor.cpp \
++    $$PWD/bolidecompositorpoweradaptor.cpp \
+     $$PWD/lipstickcompositorwindow.cpp \
+     $$PWD/lipstickcompositorprocwindow.cpp \
+     $$PWD/lipstickcompositoradaptor.cpp \
+diff --git i/src/compositor/lipstickcompositor.cpp w/src/compositor/lipstickcompositor.cpp
+index 8c31ad9..5f748d3 100644
+--- i/src/compositor/lipstickcompositor.cpp
++++ w/src/compositor/lipstickcompositor.cpp
+@@ -29,6 +29,7 @@
+ #include "lipstickcompositorprocwindow.h"
+ #include "lipstickcompositor.h"
+ #include "lipstickcompositoradaptor.h"
++#include "bolidecompositorpoweradaptor.h"
+ #include "lipsticksettings.h"
+ #include <qpa/qwindowsysteminterface.h>
+ #include "hwcrenderstage.h"
+@@ -65,6 +66,7 @@ LipstickCompositor::LipstickCompositor()
+     , m_completed(false)
+     , m_onUpdatesDisabledUnfocusedWindowId(0)
+     , m_fakeRepaintTriggered(false)
++    , m_bolidePowerAdaptor(0)
+ {
+     m_window = new QQuickWindow();
+     m_window->setColor(Qt::black);
+@@ -391,6 +393,8 @@ void LipstickCompositor::initialize()
+     connect(m_displayState, SIGNAL(displayStateChanged(MeeGo::QmDisplayState::DisplayState)), this, SLOT(reactOnDisplayStateChanges(MeeGo::QmDisplayState::DisplayState)));
+ 
+     new LipstickCompositorAdaptor(this);
++    m_bolidePowerAdaptor = new BolideCompositorPowerAdaptor(
++        this, m_window);
+ 
+     QDBusConnection systemBus = QDBusConnection::systemBus();
+     if (!systemBus.registerObject("/", this)) {
+@@ -697,6 +701,9 @@ bool LipstickCompositor::ambientSupported() const
+ 
+ void LipstickCompositor::setAmbientEnabled(bool enabled)
+ {
++    if (!authorizeDisplayWrite(enabled, false))
++        return;
++
+     if (!ambientSupported()) {
+         return;
+     }
+@@ -789,6 +796,9 @@ void LipstickCompositor::scheduleAmbientUpdate()
+ 
+ void LipstickCompositor::setAmbientUpdatesEnabled(bool enabled)
+ {
++    if (!authorizeDisplayWrite(enabled, false))
++        return;
++
+     if (enabled) {
+         if (m_currentDisplayState == MeeGo::QmDisplayState::On) {
+             return;
+@@ -805,6 +815,9 @@ void LipstickCompositor::setAmbientUpdatesEnabled(bool enabled)
+ 
+ void LipstickCompositor::setUpdatesEnabled(bool enabled, bool inAmbientMode)
+ {
++    if (!authorizeDisplayWrite(enabled, !inAmbientMode))
++        return;
++
+     if ((m_updatesEnabled != enabled) || inAmbientMode) {
+         if (!inAmbientMode) {
+             m_updatesEnabled = enabled;
+@@ -848,6 +861,31 @@ void LipstickCompositor::setUpdatesEnabled(bool enabled, bool inAmbientMode)
+     }
+ }
+ 
++bool LipstickCompositor::authorizeDisplayWrite(bool enabled, bool traceFrame)
++{
++    if (!calledFromDBus())
++        return true;
++
++    if (!m_bolidePowerAdaptor || m_bolidePowerAdaptor->authorizeDisplayWrite(
++            message().service(), enabled, traceFrame))
++        return true;
++
++    sendErrorReply(
++        QDBusError::AccessDenied,
++        QStringLiteral("Display updates are controlled by another D-Bus sender"));
++    return false;
++}
++
++bool LipstickCompositor::acquireDisplayControl(bool traceWake)
++{
++    if (!calledFromDBus())
++        return false;
++
++    return m_bolidePowerAdaptor &&
++        m_bolidePowerAdaptor->acquireDisplayControl(
++            connection(), message().service(), traceWake);
++}
++
+ void LipstickCompositor::surfaceCommitted()
+ {
+     if (!m_window->isVisible() && !m_fakeRepaintTriggered) {
+diff --git i/src/compositor/lipstickcompositor.h w/src/compositor/lipstickcompositor.h
+index a22b474..37bf398 100644
+--- i/src/compositor/lipstickcompositor.h
++++ w/src/compositor/lipstickcompositor.h
+@@ -25,6 +25,7 @@
+ #include <QQmlComponent>
+ #include <QWaylandClient>
+ #include <QPointer>
++#include <QDBusContext>
+ #include <QTimer>
+ #include <MGConfItem>
+ #include <qmdisplaystate.h>
+@@ -41,10 +42,11 @@ namespace QtWayland {
+ class WindowModel;
+ class LipstickCompositorWindow;
+ class LipstickCompositorProcWindow;
++class BolideCompositorPowerAdaptor;
+ class QOrientationSensor;
+ class LipstickRecorderManager;
+ 
+-class LIPSTICK_EXPORT LipstickCompositor : public QWaylandQuickCompositor
++class LIPSTICK_EXPORT LipstickCompositor : public QWaylandQuickCompositor, protected QDBusContext
+ {
+     Q_OBJECT
+ 
+@@ -194,6 +196,7 @@ private slots:
+     void onExtendedSurfaceReady(QtWayland::ExtendedSurface *extSurface, QWaylandSurface *surface);
+ 
+ private:
++    friend class BolideCompositorPowerAdaptor;
+     friend class LipstickCompositorWindow;
+     friend class LipstickCompositorProcWindow;
+     friend class WindowModel;
+@@ -210,6 +213,9 @@ private:
+     void surfaceCommitted();
+     void onSurfaceCreated(QWaylandSurface *surface);
+ 
++    bool acquireDisplayControl(bool traceWake);
++    bool authorizeDisplayWrite(bool enabled, bool traceFrame);
++
+     QQmlComponent *shaderEffectComponent();
+ 
+     void scheduleAmbientUpdate();
+@@ -243,6 +249,7 @@ private:
+     int m_onUpdatesDisabledUnfocusedWindowId;
+     bool m_fakeRepaintTriggered;
+     QQuickWindow *m_window;
++    BolideCompositorPowerAdaptor *m_bolidePowerAdaptor;
+     QWaylandOutput *m_output;
+     QWaylandXdgShell *m_xdgShell;
+     QtWayland::SurfaceExtensionGlobal *m_surfExtGlob;

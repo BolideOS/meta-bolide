@@ -3,7 +3,7 @@
 # renamed BolideOS versions.
 
 # Remove upstream apps that we're replacing
-IMAGE_INSTALL:remove = "asteroid-launcher asteroid-settings"
+IMAGE_INSTALL:remove = "asteroid-launcher asteroid-settings asteroid-calculator asteroid-calendar"
 
 # Remove truly unused packages (no scenario where we want these)
 IMAGE_INSTALL:remove = "ofono"
@@ -11,8 +11,9 @@ IMAGE_INSTALL:remove = "openssh-sftp-server openssh-scp"
 
 # Optional Wi-Fi, Bluetooth, audio and sensor stacks are packaged but no longer
 # enabled at boot. Their complete dependency graphs are owned by the
-# bolide-subsystem@*.service instances. MCE/DSME, timed, polkit, charger/fuel
-# gauge and USB safety services remain unchanged.
+# bolide-subsystem@*.service instances. Native powerd owns the display and MCE
+# compatibility name; DSME, timed, polkit, charger/fuel gauge and USB safety
+# services remain required.
 
 # Trim indirect dependencies that are wasteful on a watch
 BAD_RECOMMENDATIONS += "systemd-networkd"
@@ -22,7 +23,7 @@ BAD_RECOMMENDATIONS += "kernel-module-nf-conntrack-ipv4"
 
 # Add bolide replacements + new apps
 # bolide-shell combines launcher + settings in one process for faster settings access
-IMAGE_INSTALL:append = " bolide-shell bolide-powerd bolide-fitness bolide-power-config bolide-user-lifecycle bolide-ui fonts-roboto-condensed bolide-journald-persistent"
+IMAGE_INSTALL:append = " bolide-shell bolide-powerd bolide-fitness bolide-calculator bolide-calendar bolide-power-config bolide-user-lifecycle bolide-ui fonts-roboto-condensed bolide-journald-persistent"
 
 bolide_policy_fail() {
     bbfatal "Bolide service policy assertion failed: $1"
@@ -30,6 +31,14 @@ bolide_policy_fail() {
 
 bolide_policy_require_file() {
     test -e "$1" || test -L "$1" || bolide_policy_fail "missing $1"
+}
+
+bolide_disable_mce_boot() {
+    rm -f "${IMAGE_ROOTFS}${systemd_system_unitdir}/multi-user.target.wants/mce.service"
+    rm -f "${IMAGE_ROOTFS}${sysconfdir}/systemd/system/multi-user.target.wants/mce.service"
+    rm -f "${IMAGE_ROOTFS}${sysconfdir}/systemd/system/mce.service"
+    mkdir -p "${IMAGE_ROOTFS}${sysconfdir}/systemd/system"
+    ln -s /dev/null "${IMAGE_ROOTFS}${sysconfdir}/systemd/system/mce.service"
 }
 
 bolide_policy_require_absent() {
@@ -101,6 +110,7 @@ bolide_assert_service_policy() {
     bolide_policy_require_file "$root${systemd}/bolide-subsystem@.service"
     bolide_policy_require_file "$root${libexecdir}/bolide-subsystemctl"
     bolide_policy_require_file "$root${libexecdir}/bolide-android-oneshot"
+    bolide_policy_require_file "$root${libexecdir}/bolide-rollback-native-mce"
     bolide_policy_require_file "$root${sysconfdir}/bolide/subsystems.conf"
     bolide_policy_require_file "$root${sysconfdir}/bolide/suspend-policy.conf"
     if grep -q '^BOLIDE_TOUCH_SYSFS_TEST_ROOT=' \
@@ -275,20 +285,25 @@ bolide_assert_service_policy() {
     do
         bolide_policy_require_dropin "$root${systemd}" "$dropin"
     done
-    grep -Fxq 'Wants=mce.service' \
+    if grep -Eq 'mce\.service' \
+        "$root${systemd}/bolide-powerd.service.d/10-no-boot-radio.conf"; then
+        bolide_policy_fail "bolide-powerd still depends on MCE"
+    fi
+    grep -Fxq 'After=dbus.service' \
         "$root${systemd}/bolide-powerd.service.d/10-no-boot-radio.conf" ||
-        bolide_policy_fail "bolide-powerd no longer pulls required MCE"
-    grep -Fxq 'After=dbus.service mce.service bolide-user-lifecycle-init.service' \
+        bolide_policy_fail "bolide-powerd native lifecycle ordering is incomplete"
+    grep -Fxq 'Environment=BOLIDE_NATIVE_DISPLAY=1' \
         "$root${systemd}/bolide-powerd.service.d/10-no-boot-radio.conf" ||
-        bolide_policy_fail "bolide-powerd lifecycle/MCE ordering is incomplete"
+        bolide_policy_fail "bolide-powerd native display owner is not enabled"
     merged_powerd=$("$systemd_analyze" --root="$root" cat-config \
         systemd/system/bolide-powerd.service 2>/dev/null) ||
         bolide_policy_fail "offline merged bolide-powerd unit is unavailable"
-    printf '%s\n' "$merged_powerd" | grep -Fxq 'Wants=mce.service' ||
-        bolide_policy_fail "merged bolide-powerd unit lacks MCE dependency"
+    if printf '%s\n' "$merged_powerd" | grep -q 'mce\.service'; then
+        bolide_policy_fail "merged Beluga powerd unit still depends on MCE"
+    fi
     printf '%s\n' "$merged_powerd" |
-        grep -Fxq 'After=dbus.service mce.service bolide-user-lifecycle-init.service' ||
-        bolide_policy_fail "merged bolide-powerd unit starts before lifecycle/MCE"
+        grep -Fxq 'After=dbus.service' ||
+        bolide_policy_fail "merged bolide-powerd starts before native lifecycle"
 
     for dropin in \
         pulseaudio.service.d/10-bolide-hardware.conf \
@@ -351,7 +366,7 @@ bolide_assert_service_policy() {
     done
 
     # Existing required services remain present and linked by their recipes.
-    for unit in mce.service dsme.service android-init.service usb-moded.service
+    for unit in dsme.service android-init.service usb-moded.service
     do
         bolide_policy_require_file "$root${systemd}/$unit"
         bolide_policy_require_absent "$root${sysconfig}/system/$unit"
@@ -359,6 +374,13 @@ bolide_assert_service_policy() {
             "$root${systemd}/multi-user.target.wants/$unit" \
             "$root${systemd}/$unit"
     done
+    bolide_policy_require_file "$root${systemd}/mce.service"
+    bolide_policy_require_absent \
+        "$root${systemd}/multi-user.target.wants/mce.service"
+    bolide_policy_require_absent \
+        "$root${sysconfig}/system/multi-user.target.wants/mce.service"
+    bolide_policy_require_link_target \
+        "$root${sysconfig}/system/mce.service" /dev/null
     bolide_policy_require_file \
         "$root${systemd}/android-tools-adbd.service"
     bolide_policy_require_absent \
@@ -563,42 +585,42 @@ bolide_assert_service_policy() {
         "$root${systemd}/suspend-helper.service"; then
         bolide_policy_fail "suspend helper must not Require MCE"
     fi
-    grep -q '^Wants=.*mce\.service' \
-        "$root${systemd}/suspend-helper.service" ||
-        bolide_policy_fail "suspend helper no longer wants MCE"
+    if grep -q 'mce\.service' \
+        "$root${systemd}/suspend-helper.service"; then
+        bolide_policy_fail "suspend helper still depends on MCE"
+    fi
     grep -Eq '^After=.*bolide-powerd\.service.*bolide-user-lifecycle-init\.service.*bolide-user-warm\.service' \
         "$root${systemd}/suspend-helper.service" ||
         bolide_policy_fail "suspend helper runs before lifecycle/warm convergence"
-    grep -Eq '^Requires=.*bolide-user-lifecycle-init\.service.*bolide-user-warm\.service' \
+    grep -Eq '^Wants=.*bolide-user-lifecycle-init\.service.*bolide-user-warm\.service' \
         "$root${systemd}/suspend-helper.service" ||
-        bolide_policy_fail "suspend helper can enable autosleep without lifecycle/warm success"
-    grep -q '^BOLIDE_MCE_RESTART_AFTER_COMPOSITOR_READY=1$' \
+        bolide_policy_fail "suspend helper is not wanted with lifecycle/warm (a warm failure must not disable suspend)"
+    grep -q '^BOLIDE_NATIVE_OWNER_WAIT_SECONDS=30$' \
         "$root${sysconfdir}/bolide/suspend-policy.conf" ||
-        bolide_policy_fail "readiness-gated MCE restart compatibility is not enabled"
+        bolide_policy_fail "native powerd/compositor wait policy is incomplete"
     readiness_line=$(grep -Fn 'if ! wait_for_compositor;' \
         "$root${libexecdir}/bolide-suspend-helper" | head -1 | cut -d: -f1)
-    restart_line=$(grep -Fn '"$SYSTEMCTL_BIN" restart mce.service' \
+    owner_line=$(grep -Fn 'if ! wait_for_powerd;' \
         "$root${libexecdir}/bolide-suspend-helper" | head -1 | cut -d: -f1)
-    test -n "$readiness_line" && test -n "$restart_line" &&
-        test "$readiness_line" -lt "$restart_line" ||
-        bolide_policy_fail "MCE restart does not follow compositor readiness"
-    grep -Fxq 'Wants=mce.service' \
-        "$root${systemd}/bolide-user-lifecycle-init.service" ||
-        bolide_policy_fail "lifecycle initialization does not retain MCE"
-    grep -Eq '^After=.*mce.service' \
-        "$root${systemd}/bolide-user-lifecycle-init.service" ||
-        bolide_policy_fail "lifecycle initialization can call MCE before availability"
-    if grep -Eq '^Before=.*mce.service' \
+    test -n "$readiness_line" && test -n "$owner_line" &&
+        test "$readiness_line" -lt "$owner_line" ||
+        bolide_policy_fail "native owner check does not follow compositor readiness"
+    if grep -q 'mce\.service' \
         "$root${systemd}/bolide-user-lifecycle-init.service"; then
-        bolide_policy_fail "lifecycle initialization precedes its MCE dependencies"
+        bolide_policy_fail "lifecycle initialization still depends on MCE"
     fi
+    grep -Fxq 'Wants=bolide-powerd.service' \
+        "$root${systemd}/bolide-user-lifecycle-init.service" ||
+        bolide_policy_fail "lifecycle initialization does not start powerd"
+    grep -Eq '^After=.*bolide-powerd.service' \
+        "$root${systemd}/bolide-user-lifecycle-init.service" ||
+        bolide_policy_fail "lifecycle initialization precedes powerd"
     merged_lifecycle_init=$("$systemd_analyze" --root="$root" cat-config \
         systemd/system/bolide-user-lifecycle-init.service 2>/dev/null) ||
         bolide_policy_fail "offline merged lifecycle init is unavailable"
-    printf '%s\n' "$merged_lifecycle_init" | grep -Fxq 'Wants=mce.service' ||
-        bolide_policy_fail "merged lifecycle init lacks MCE"
-    printf '%s\n' "$merged_lifecycle_init" | grep -Eq '^After=.*mce.service' ||
-        bolide_policy_fail "merged lifecycle init can run before MCE"
+    if printf '%s\n' "$merged_lifecycle_init" | grep -q 'mce\.service'; then
+        bolide_policy_fail "merged lifecycle init still depends on MCE"
+    fi
     grep -q '^SystemdService=bolide-user-restore.service$' \
         "$root${datadir}/dbus-1/system-services/org.nemomobile.compositor.service" ||
         bolide_policy_fail "compositor wake no longer activates user restore"
@@ -609,10 +631,18 @@ bolide_assert_service_policy() {
     bolide_policy_require_file "$journal"
     grep -q '^Storage=persistent$' "$journal" ||
         bolide_policy_fail "journald is no longer persistent"
-    grep -q '^SystemMaxUse=8M$' "$journal" ||
-        bolide_policy_fail "journald SystemMaxUse is not bounded at 8M"
-    grep -q '^MaxRetentionSec=1day$' "$journal" ||
+    grep -q '^SystemMaxUse=128M$' "$journal" ||
+        bolide_policy_fail "journald SystemMaxUse is not bounded at 128M"
+    grep -q '^MaxRetentionSec=3day$' "$journal" ||
         bolide_policy_fail "journald retention is not bounded"
+    grep -q '^MaxLevelStore=warning$' "$journal" ||
+        bolide_policy_fail "journald stores info-level lines (extra writes per wake)"
 }
 
-ROOTFS_POSTPROCESS_COMMAND:append = " bolide_assert_service_policy; "
+bolide_link_timed_timezone() {
+    bolide_policy_require_file "${IMAGE_ROOTFS}${datadir}/tzdata-timed/zone.alias"
+    bolide_policy_require_file "${IMAGE_ROOTFS}/var/lib/timed/localtime"
+    ln -snf /var/lib/timed/localtime "${IMAGE_ROOTFS}${sysconfdir}/localtime"
+}
+
+ROOTFS_POSTPROCESS_COMMAND:append = " bolide_disable_mce_boot; bolide_link_timed_timezone; bolide_assert_service_policy; "

@@ -7,11 +7,11 @@ CONTROLLER="$BASE/bolide-power-config/bolide-subsystemctl.sh"
 POWERD_DEPS="$BASE/bolide-power-config/powerd-deps.conf"
 ONESHOT="$BASE/bolide-power-config/bolide-android-oneshot.sh"
 SUBSYSTEM_UNIT="$BASE/bolide-power-config/bolide-subsystem@.service"
-grep -Fxq 'Wants=mce.service' "$POWERD_DEPS"
-grep -Fxq 'After=dbus.service mce.service bolide-user-lifecycle-init.service' \
+grep -Fxq 'After=dbus.service' \
     "$POWERD_DEPS"
-if grep -Fq 'com.nokia.mce.request.req_display_state_on' "$CONTROLLER"; then
-    echo "touch subsystem is able to write display state" >&2
+grep -Fxq 'Environment=BOLIDE_NATIVE_DISPLAY=1' "$POWERD_DEPS"
+if grep -Fq 'com.nokia.mce' "$CONTROLLER"; then
+    echo "touch subsystem still uses MCE" >&2
     exit 1
 fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bolide-subsystemctl.XXXXXX")
@@ -45,8 +45,13 @@ export BOLIDE_RMMOD_BIN="$TMP/rmmod"
 export BOLIDE_PLATFORM_DRIVERS_ROOT="$TMP/sys/bus/platform/drivers"
 export BOLIDE_PIL_COLLAPSE_ROOT="$TMP/sys"
 export BOLIDE_PIL_SETTLE_WAIT_SECONDS=1
+export BOLIDE_WCNSS_BT_SETTLE_SECONDS=0
 export BOLIDE_SYSTEMD_STOP_WAIT_SECONDS=3
+export BOLIDE_SYSTEMD_START_WAIT_SECONDS=5
 export BOLIDE_ANDROID_ONESHOT_WAIT_SECONDS=1
+export BOLIDE_SENSOR_DATA_DEVICE="$TMP/dev/snshub_data"
+export BOLIDE_SENSOR_BATCH_DEVICE="$TMP/dev/sns_batch"
+export BOLIDE_SENSOR_CONTROL_DEVICE="$TMP/dev/std_sns"
 
 mkdir -p \
     "$BOLIDE_SUBSYSTEM_STATE_DIR" \
@@ -64,6 +69,9 @@ mkdir -p \
     "$TMP/stop-state"
 : > "$BOLIDE_SUBSYSTEM_CONFIG_FILE"
 : > "$BOLIDE_WCNSS_CONTROL"
+: > "$BOLIDE_SENSOR_DATA_DEVICE"
+: > "$BOLIDE_SENSOR_BATCH_DEVICE"
+: > "$BOLIDE_SENSOR_CONTROL_DEVICE"
 printf 'wcnss\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys3/name"
 printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys3/state"
 printf '0\n' > "$BOLIDE_WCNSS_PIL_CONTROL"
@@ -204,6 +212,11 @@ if [ "$command" = show ]; then
     fi
     case "$unit" in
         bolide-hardware@*.service)
+            if [ -n "${TEST_HARDWARE_UNIT_DEACTIVATING:-}" ] &&
+                [ ! -f "$TEST_ROOT/stop-state/$scope-${unit}.stopped" ]; then
+                echo deactivating
+                exit 0
+            fi
             if [ -n "${TEST_HARDWARE_UNIT_STATE:-}" ]; then
                 echo "$TEST_HARDWARE_UNIT_STATE"
                 exit 0
@@ -216,6 +229,16 @@ if [ "$command" = show ]; then
             exit 0
             ;;
     esac
+    if [ "$scope" = user ] && [ "$unit" = "${TEST_ACTIVATING_UNIT:-}" ]; then
+        polls=0
+        [ -r "$TEST_ROOT/activating-polls" ] &&
+            polls=$(cat "$TEST_ROOT/activating-polls")
+        if [ "$polls" -lt "${TEST_ACTIVATING_POLLS:-0}" ]; then
+            printf '%s\n' "$((polls + 1))" > "$TEST_ROOT/activating-polls"
+            echo activating
+            exit 0
+        fi
+    fi
     if [ -f "$TEST_ROOT/stop-state/$scope-${unit}.stopped" ]; then
         echo inactive
     else
@@ -249,6 +272,10 @@ case "$*" in
         unit=
         for argument do unit=$argument; done
         echo "o \"/org/freedesktop/systemd1/unit/$unit\""
+        ;;
+    *" ResetFailedUnit s "*)
+        unit=$9
+        printf '%s\n' "$unit" >> "$TEST_ROOT/reset-failed.log"
         ;;
     *" StartUnit ss "*)
         unit=$9
@@ -295,18 +322,10 @@ cat > "$BOLIDE_RMMOD_BIN" <<'EOF'
 #!/bin/sh
 module=$1
 printf '%s\n' "$module" >> "$TEST_ROOT/rmmod.log"
-if [ "$module" = audio_q6_notifier ] &&
-    [ -d "$BOLIDE_SYS_MODULE_ROOT/audio_apr" ]; then
-    exit 1
-fi
 if [ "$module" = "${TEST_RMMOD_FAIL:-}" ]; then
     exit 1
 fi
 rmdir "$BOLIDE_SYS_MODULE_ROOT/$module" 2>/dev/null || exit 1
-if [ "$module" = audio_adsp_loader ] &&
-    [ "${TEST_KEEP_AUDIO_PIL_ONLINE:-0}" -ne 1 ]; then
-    printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
-fi
 EOF
 
 cat > "$BOLIDE_TOUCH_READ_BIN" <<'EOF'
@@ -335,18 +354,26 @@ EOF
 cat > "$BOLIDE_TOUCH_WRITE_BIN" <<'EOF'
 #!/bin/sh
 [ "${TEST_TOUCH_WRITE_FAIL:-0}" -eq 0 ] || exit 1
+if [ "${TEST_TOUCH_WRITE_FAILURES:-0}" -gt 0 ]; then
+    attempts=0
+    [ -r "$TEST_ROOT/touch-write-attempts" ] &&
+        attempts=$(cat "$TEST_ROOT/touch-write-attempts")
+    attempts=$((attempts + 1))
+    printf '%s\n' "$attempts" > "$TEST_ROOT/touch-write-attempts"
+    [ "$attempts" -gt "$TEST_TOUCH_WRITE_FAILURES" ] || exit 1
+fi
 printf '%s\n' "$2" > "$1"
 EOF
 
 cat > "$BOLIDE_DBUS_SEND_BIN" <<'EOF'
 #!/bin/sh
 case "$*" in
-    *com.nokia.mce.request.get_display_status*)
-        printf 'string "%s"\n' "$(cat "$TEST_ROOT/display.state")"
-        ;;
-    *com.nokia.mce.request.req_display_state_on*)
-        echo display-wake-request >> "$TEST_ROOT/systemctl.log"
-        exit 1
+    *org.bolideos.powerd.ProfileManager.GetDisplayState*)
+        if [ "$(cat "$TEST_ROOT/display.state")" = on ]; then
+            printf 'string "{"state_status":"applied","display_on":true}"\n'
+        else
+            printf 'string "{"state_status":"applied","display_on":false}"\n'
+        fi
         ;;
     *)
         exit 1
@@ -389,24 +416,54 @@ if BOLIDE_ANDROID_RESULT_DIR="$BOLIDE_ANDROID_RESULT_DIR" sh "$ONESHOT" wrapper-
 fi
 assert_file "$BOLIDE_ANDROID_RESULT_DIR/wrapper-failure.result" failure:1
 
-# A failed or missing Android oneshot result must fail hardware start.
+# Bluetooth holds the shared wcnss PIL reference before the HAL starts. The
+# kernel brings the core ONLINE when the control is written, so the test
+# pre-seeds that state.
+printf '0\n' > "$BOLIDE_WCNSS_PIL_CONTROL"
+printf 'ONLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys3/state"
+
+# A failed or missing Android oneshot result must fail hardware start and give
+# the wcnss reference back.
 if TEST_BT_CONFIG_RESULT=failure:23 sh "$CONTROLLER" hardware-start bluetooth; then
     echo "BT setup failure unexpectedly succeeded" >&2
     exit 1
 fi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" faulted
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 0
+[ -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released" ]
 
 if TEST_BT_CONFIG_RESULT=missing sh "$CONTROLLER" hardware-start bluetooth; then
     echo "BT setup timeout unexpectedly succeeded" >&2
     exit 1
 fi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" faulted
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 0
 unset TEST_BT_CONFIG_RESULT
 
 # Hardware start must consume completed markers and validate the long-running HAL.
 sh "$CONTROLLER" hardware-start bluetooth
 : > "$TMP/system-unit.bolide-hardware@bluetooth.service.active"
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" active
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+[ -r "$BOLIDE_SUBSYSTEM_STATE_DIR/wcnss-hold.uptime" ]
+[ ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released" ]
+rm -f "$TMP/system-unit.bolide-hardware@bluetooth.service.active"
+
+# Pronto opens its Bluetooth channels only after the NV download, so a fresh
+# hold delays the HAL until the settle time has passed.
+rm -f "$TEST_ROOT/init.vendor.bluetooth-1-0.running"
+printf '0\n' > "$BOLIDE_WCNSS_PIL_CONTROL"
+wait_start=$(date +%s)
+BOLIDE_WCNSS_BT_SETTLE_SECONDS=2 sh "$CONTROLLER" hardware-start bluetooth
+[ "$(($(date +%s) - wait_start))" -ge 1 ]
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+: > "$TMP/system-unit.bolide-hardware@bluetooth.service.active"
+
+# A hold that predates this start does not delay it again.
+printf '0\n' > "$BOLIDE_SUBSYSTEM_STATE_DIR/wcnss-hold.uptime"
+wait_start=$(date +%s)
+BOLIDE_WCNSS_BT_SETTLE_SECONDS=30 sh "$CONTROLLER" hardware-start bluetooth
+[ "$(($(date +%s) - wait_start))" -lt 10 ]
 
 # A later HAL exit invalidates the RemainAfterExit state.
 rm -f "$TEST_ROOT/init.vendor.bluetooth-1-0.running"
@@ -421,6 +478,38 @@ sh "$CONTROLLER" start bluetooth
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/bluetooth.state" active
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" active
 grep -q 'system:restart:bolide-hardware@bluetooth.service' "$TMP/systemctl.log"
+
+# Bluetooth stop gives the wcnss reference back unless WLAN still needs it.
+rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released"
+mkdir -p "$BOLIDE_SYS_MODULE_ROOT/wlan"
+sh "$CONTROLLER" hardware-stop bluetooth
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" inactive
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.reason" \
+    bluetooth-wcnss-held-by-wifi
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+[ ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released" ]
+
+# Stopping WLAN while the Bluetooth HAL runs also leaves the reference alone.
+: > "$TEST_ROOT/init.vendor.bluetooth-1-0.running"
+sh "$CONTROLLER" hardware-stop wifi
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.state" inactive
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.reason" \
+    wifi-wcnss-held-by-bluetooth
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+[ ! -d "$BOLIDE_SYS_MODULE_ROOT/wlan" ]
+
+# The last consumer out releases the core and reports the designed degraded
+# terminal state while collapse evidence stays unconfigured.
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys3/state"
+sh "$CONTROLLER" hardware-stop bluetooth
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" degraded
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.reason" \
+    bluetooth-collapse-evidence-unconfigured
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 0
+[ -r "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released" ]
+[ ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/wcnss-hold.uptime" ]
+rm -f "$TEST_ROOT/init.vendor.bluetooth-1-0.running"
+rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released"
 
 # Stop is issued even if callers may have started from an activating/inactive
 # state; terminal inactive state is observed before control returns.
@@ -478,7 +567,7 @@ for terminal in \
     wifi:wcnss-pil-reference-retained \
     audio:modem-state-not-offline \
     audio:adsp-pil-release-unconfirmed \
-    audio:audio-module-retained
+    audio:audio-rmt-storage-retained
 do
     subsystem=${terminal%%:*}
     reason=${terminal#*:}
@@ -514,6 +603,26 @@ sh "$CONTROLLER" stop wifi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/wifi.state" degraded
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/wifi.reason" \
     'consumers-stopped;hardware-degraded:wifi-collapse-evidence-unconfigured'
+
+# systemd already stopping the StopWhenUnneeded hardware unit is waited for.
+# A second concurrent teardown raced it on the watch and rmmod found the WLAN
+# module already unloading.
+rm -f "$TMP/stop-state/system-bolide-hardware@wifi.service.stopped" \
+    "$TMP/system-unit.bolide-hardware@wifi.service.active"
+stop_hardware_count=$(grep -c \
+    'system:stop:bolide-hardware@wifi.service' "$TMP/systemctl.log" || true)
+rmmod_count=$(wc -l < "$TMP/rmmod.log")
+TEST_HARDWARE_UNIT_DEACTIVATING=1 \
+    TEST_HARDWARE_STOP_STATE=degraded \
+    TEST_HARDWARE_STOP_REASON=wifi-collapse-evidence-unconfigured \
+    sh "$CONTROLLER" stop wifi
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/wifi.state" degraded
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/wifi.reason" \
+    'consumers-stopped;hardware-degraded:wifi-collapse-evidence-unconfigured'
+new_stop_hardware_count=$(grep -c \
+    'system:stop:bolide-hardware@wifi.service' "$TMP/systemctl.log" || true)
+[ "$new_stop_hardware_count" -eq "$((stop_hardware_count + 1))" ]
+[ "$(wc -l < "$TMP/rmmod.log")" -eq "$rmmod_count" ]
 
 # WCNSS stops WLAN consumers first, opens the graceful driver control, and
 # remains degraded until both OFFLINE and device-qualified evidence exist.
@@ -599,6 +708,12 @@ assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.reason" \
 
 # Touch is demand-only and requires exact driver/display/lifecycle readback.
 sh "$CONTROLLER" hardware-start touch
+sh "$CONTROLLER" start touch
+TEST_HARDWARE_UNIT_STATE=inactive \
+    sh "$CONTROLLER" hardware-status touch
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state" active
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.reason" \
+    easy-wake-enabled
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state" active
 assert_file "$BOLIDE_TOUCH_EASY_WAKE_FILE" 1
 TEST_TOUCH_BAD_READBACK=1 TEST_TOUCH_BAD_VALUE=1 \
@@ -621,6 +736,26 @@ sh "$CONTROLLER" hardware-stop touch
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state" inactive
 assert_file "$BOLIDE_TOUCH_EASY_WAKE_FILE" 0
 
+sh "$CONTROLLER" hardware-start touch
+rm -f "$TMP/touch-write-attempts"
+TEST_TOUCH_WRITE_FAILURES=6 \
+    sh "$CONTROLLER" hardware-stop touch
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state" inactive
+assert_file "$BOLIDE_TOUCH_EASY_WAKE_FILE" 0
+printf 'faulted\n' > \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state"
+printf 'touch-write-retryable-fault\n' > \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.reason"
+printf '1\n' > "$BOLIDE_TOUCH_EASY_WAKE_FILE"
+TEST_HARDWARE_UNIT_STATE=failed \
+    sh "$CONTROLLER" hardware-status touch >/dev/null 2>&1 && {
+        echo "failed touch unit hid a retryable stop fault" >&2
+        exit 1
+    }
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.reason" \
+    touch-write-retryable-fault
+sh "$CONTROLLER" hardware-stop touch
+
 # A never-started inactive touch unit with verified physical easy-wake=0 is
 # authoritative no-demand truth, not an unknown stale snapshot.
 rm -f \
@@ -641,8 +776,10 @@ assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/touch.state" inactive
 grep -q '^system:reset-failed:bolide-hardware@touch.service$' \
     "$TMP/systemctl.log"
 printf 'off\n' > "$TMP/display.state"
+printf '1\n' > "$BOLIDE_TOUCH_EASY_WAKE_FILE"
 sh "$CONTROLLER" hardware-stop touch
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state" inactive
+assert_file "$BOLIDE_TOUCH_EASY_WAKE_FILE" 0
 printf 'on\n' > "$TMP/display.state"
 
 printf '1\n' > "$BOLIDE_TOUCH_EASY_WAKE_FILE"
@@ -674,6 +811,7 @@ assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/touch.state" stopping
 assert_file "$BOLIDE_TOUCH_EASY_WAKE_FILE" 1
 sh "$CONTROLLER" hardware-stop touch
 rm "$TMP/system-unit.bolide-hardware@touch.service.active"
+: > "$TMP/stop-state/system-bolide-subsystem@touch.service.stopped"
 sh "$CONTROLLER" status touch >/dev/null
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/touch.state" inactive
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/touch.reason" consumers-stopped-hardware-stopped
@@ -862,40 +1000,84 @@ if grep -q '^audio_' "$TMP/modprobe.log"; then
 fi
 rmdir "$BOLIDE_PLATFORM_DRIVERS_ROOT/apr_audio_svc"
 
-# Audio unloads its modules in the reverse list, releases the ADSP PIL through
-# the driver's boot=0 control, and requires exact OFFLINE/collapse evidence.
+# Audio releases the ADSP PIL through the driver's boot=0 control, leaves its
+# modules resident (rmmod hangs in audio_stub's driver_detach on Beluga), and
+# requires exact OFFLINE/collapse evidence. The kernel drops the modem to OFFLINE
+# in response to boot=0, which the tests emulate by writing the subsystem state.
+# The ADSP firmware needs rmt_storage serving the modem EFS before it boots, and
+# rmt_storage must outlive the Q6: stopping it under a live modem restarts the
+# whole system.
 sh "$CONTROLLER" hardware-start audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" active
+test -e "$TMP/init.rmt_storage.running"
+if grep -q '^audio_bg_glink$\|^audio_hdmi$' "$TMP/modprobe.log"; then
+    echo "audio start requested a module that cannot load on Beluga" >&2
+    exit 1
+fi
+# pulseaudio's ExecCondition runs require-hardware as the session user, who
+# cannot write the root-only boot control.
+chmod 0444 "$BOLIDE_ADSP_BOOT_CONTROL"
+sh "$CONTROLLER" require-hardware audio
+chmod 0644 "$BOLIDE_ADSP_BOOT_CONTROL"
+
+# StartUnit only queues the job: pulseaudio (Type=notify) is still activating
+# when the call returns, and must be waited for rather than rolled back.
+: > "$TMP/system-unit.bolide-hardware@audio.service.active"
+rm -f "$TMP/activating-polls" "$TMP"/stop-state/user-*.stopped "$TEST_ROOT/reset-failed.log"
+TEST_ACTIVATING_UNIT=pulseaudio.service TEST_ACTIVATING_POLLS=2 \
+    sh "$CONTROLLER" start audio
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/audio.state" active
+assert_file "$TMP/activating-polls" 2
+grep -qx 'pulseaudio.service' "$TEST_ROOT/reset-failed.log"
+rm -f "$TMP/activating-polls" "$TMP/system-unit.bolide-hardware@audio.service.active"
+printf 'active\n' > "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-modem.state"
+sh "$CONTROLLER" hardware-stop modem || true
+test -e "$TMP/init.rmt_storage.running"
+rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-modem.state"
 printf '0\n' > "$TMP/sys/adsp-rail"
 printf '0\n' > "$TMP/sys/adsp-lock"
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
 BOLIDE_ADSP_PIL_COLLAPSE_FILES="$TMP/sys/adsp-rail $TMP/sys/adsp-lock" \
     sh "$CONTROLLER" hardware-stop audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" inactive
+test ! -e "$TMP/init.rmt_storage.running"
 assert_file "$BOLIDE_ADSP_BOOT_CONTROL" 0
-grep -A1 '^audio_q6$' "$TMP/rmmod.log" | grep -q '^audio_adsp_loader$'
-grep -A1 '^audio_apr$' "$TMP/rmmod.log" |
-    grep -q '^audio_q6_notifier$'
+test -d "$BOLIDE_SYS_MODULE_ROOT/audio_q6"
+if [ -e "$TMP/rmmod.log" ] && grep -q '^audio_' "$TMP/rmmod.log"; then
+    echo "audio stop unloaded a module that hangs rmmod on Beluga" >&2
+    exit 1
+fi
 
+# The resident modules make a restart a plain boot=1 write plus the modem wait.
 sh "$CONTROLLER" hardware-start audio
-if TEST_KEEP_AUDIO_PIL_ONLINE=1 sh "$CONTROLLER" hardware-stop audio; then
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" active
+test -e "$TMP/init.rmt_storage.running"
+if sh "$CONTROLLER" hardware-stop audio; then
     echo "ONLINE ADSP was accepted as a degraded stop" >&2
     exit 1
 fi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" faulted
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
     modem-state-not-offline
+test -e "$TMP/init.rmt_storage.running"
 
+# A boot control that cannot be written leaves the PIL release unconfirmed.
 sh "$CONTROLLER" hardware-start audio
-printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys7/state"
-if TEST_RMMOD_FAIL=audio_q6 sh "$CONTROLLER" hardware-stop audio; then
-    echo "retained audio module was accepted as a stop" >&2
+rm -f "$BOLIDE_ADSP_BOOT_CONTROL"
+mkdir "$BOLIDE_ADSP_BOOT_CONTROL"
+if sh "$CONTROLLER" hardware-stop audio; then
+    echo "unwritable ADSP boot control was accepted as a stop" >&2
     exit 1
 fi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" faulted
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
-    audio-module-retained
+    adsp-pil-release-unconfirmed
+test -e "$TMP/init.rmt_storage.running"
+rmdir "$BOLIDE_ADSP_BOOT_CONTROL"
+: > "$BOLIDE_ADSP_BOOT_CONTROL"
 
 sh "$CONTROLLER" hardware-start audio
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
 sh "$CONTROLLER" hardware-stop audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" degraded
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
@@ -907,8 +1089,8 @@ assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
 grep -q '^system:reset-failed:bolide-hardware@audio.service$' \
     "$TMP/systemctl.log"
 
-# A second stop reissues the write-only ADSP release control after the loader
-# and every audio module are already absent.
+# A second stop reissues the write-only ADSP release control after the PIL is
+# already released.
 sh "$CONTROLLER" hardware-stop audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" degraded
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
@@ -926,6 +1108,7 @@ assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
 # A boot that never created the loader control, module or ADSP subsystem is a
 # distinct terminal never-started result, not post-OFFLINE collapse evidence.
 rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.pil-released"
+rm -rf "$BOLIDE_SYS_MODULE_ROOT"/audio_*
 sh "$CONTROLLER" hardware-stop audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" inactive
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
@@ -941,32 +1124,35 @@ test ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.pil-released"
 # A briefly unavailable user bus is retried, then consumers are stopped before
 # boot-owned audio hardware is released.
 sh "$CONTROLLER" hardware-start audio
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
 TEST_USER_BUS_FAILURES=2 sh "$CONTROLLER" stop audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/audio.state" degraded
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" degraded
-test ! -d "$BOLIDE_SYS_MODULE_ROOT/audio_q6_notifier"
 
 # A terminal user manager proves there cannot be active user consumers.
 sh "$CONTROLLER" hardware-start audio
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
 TEST_USER_MANAGER_STATE=inactive \
     BOLIDE_USER_RUNTIME_DIR="$TMP/no-user-runtime" \
     sh "$CONTROLLER" stop audio
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/audio.state" degraded
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" degraded
 
-# Status detects boot-owned audio residue without a recorded active unit.
+# Status detects a held ADSP PIL without a recorded active unit, even when
+# rmt_storage is gone and the stack is no longer fully live.
 sh "$CONTROLLER" hardware-start audio
 rm -f \
     "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" \
     "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" \
-    "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/name"
+    "$TMP/init.rmt_storage.running"
 if sh "$CONTROLLER" hardware-status audio; then
-    echo "boot-owned audio modules reported healthy without an active unit" >&2
+    echo "held ADSP PIL reported healthy without an active unit" >&2
     exit 1
 fi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" faulted
-grep -Fxq 'modules-without-active-unit:inactive' \
+grep -Fxq 'adsp-held-without-active-unit:inactive' \
     "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason"
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
 
 sh "$CONTROLLER" status
 
@@ -991,5 +1177,128 @@ if TEST_HARDWARE_UNIT_STATE=failed sh "$CONTROLLER" hardware-status touch; then
     exit 1
 fi
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-touch.state" faulted
+
+# Every bundle must return from ExecStop before its hardware stop job can run,
+# then status must verify the hardware result without trusting stale evidence.
+ordered_stop_case()
+{
+    local subsystem=$1 hw_state=$2 hw_reason=$3 hw_unit=$4 want_rc=$5
+    local want_state=$6 want_reason=$7 live=${8:-}
+    local state_dir=$BOLIDE_SUBSYSTEM_STATE_DIR
+    local before rc
+
+    rm -f "$TMP"/stop-state/system-*.stopped "$TMP"/init.*.running
+    printf 'active\n' > "$state_dir/hardware-$subsystem.state"
+    printf 'stale\n' > "$state_dir/hardware-$subsystem.reason"
+    : > "$TMP/system-unit.bolide-hardware@$subsystem.service.active"
+    before=$(grep -c . "$TMP/systemctl.log" || true)
+    sh "$CONTROLLER" stop-unit "$subsystem"
+    if tail -n +"$((before + 1))" "$TMP/systemctl.log" |
+        grep -Fxq "system:stop:bolide-hardware@$subsystem.service"; then
+        echo "$subsystem ExecStop blocked on its own hardware stop" >&2
+        exit 1
+    fi
+    if [ -e "$state_dir/hardware-$subsystem.state" ]; then
+        echo "$subsystem stale hardware evidence survived ExecStop" >&2
+        exit 1
+    fi
+    assert_file "$state_dir/$subsystem.state" stopping
+    assert_file "$state_dir/$subsystem.reason" \
+        'consumers-stopped;hardware-stop-pending'
+    # Hardware ExecStop is still queued behind the subsystem unit.
+    sh "$CONTROLLER" status "$subsystem" >/dev/null
+    assert_file "$state_dir/$subsystem.state" stopping
+
+    if [ -n "$hw_state" ]; then
+        printf '%s\n' "$hw_state" > "$state_dir/hardware-$subsystem.state"
+        printf '%s\n' "$hw_reason" > "$state_dir/hardware-$subsystem.reason"
+    fi
+    [ -z "$live" ] || : > "$TMP/init.$live.running"
+    : > "$TMP/stop-state/system-bolide-subsystem@$subsystem.service.stopped"
+    if [ "$hw_unit" = inactive ]; then
+        rm -f "$TMP/system-unit.bolide-hardware@$subsystem.service.active"
+    fi
+    rc=0
+    TEST_HARDWARE_UNIT_STATE=$([ "$hw_unit" = inactive ] || echo "$hw_unit") \
+        sh "$CONTROLLER" hardware-status "$subsystem" || rc=$?
+    [ "$rc" -eq "$want_rc" ] || {
+        echo "$subsystem ordered stop rc=$rc, wanted $want_rc" >&2
+        exit 1
+    }
+    assert_file "$state_dir/$subsystem.state" "$want_state"
+    assert_file "$state_dir/$subsystem.reason" "$want_reason"
+    rm -f "$TMP/system-unit.bolide-hardware@$subsystem.service.active"
+}
+
+COLLAPSE=collapse-evidence-unconfigured
+for subsystem in bluetooth gnss; do
+    ordered_stop_case $subsystem inactive stopped inactive 0 \
+        inactive consumers-stopped-hardware-stopped
+done
+for subsystem in wifi bluetooth audio modem; do
+    ordered_stop_case $subsystem degraded "$subsystem-$COLLAPSE" inactive 0 \
+        degraded \
+        "consumers-stopped;hardware-degraded:$subsystem-$COLLAPSE"
+    ordered_stop_case $subsystem faulted "$subsystem-state-not-offline" \
+        inactive 1 faulted \
+        "hardware-faulted:$subsystem-state-not-offline"
+    ordered_stop_case $subsystem degraded adsp-pending inactive 1 faulted \
+        hardware-faulted:adsp-pending
+done
+for subsystem in wifi audio modem bluetooth gnss touch sensors; do
+    # Hardware stop never ran: neither stale nor absent evidence is success.
+    ordered_stop_case $subsystem '' '' inactive 1 faulted \
+        "$([ "$subsystem" = sensors ] && echo hardware-stop-failed ||
+            echo hardware-stop-state-missing)"
+    # Hardware stop timed out while still recording "stopping".
+    ordered_stop_case $subsystem stopping requested failed 1 faulted \
+        hardware-stop-failed
+done
+ordered_stop_case bluetooth inactive stopped inactive 1 faulted \
+    hardware-faulted:live-after-stop vendor.bluetooth-1-0
+ordered_stop_case gnss inactive stopped inactive 1 faulted \
+    hardware-faulted:live-after-stop gnss_service_becurx
+
+# A direct stop outside systemd has no ordered ExecStop, so it must run and
+# verify the hardware stop before returning.
+rm -f "$TMP"/stop-state/system-*.stopped
+: > "$TMP/system-unit.bolide-hardware@gnss.service.active"
+TEST_HARDWARE_STOP_STATE=inactive TEST_HARDWARE_STOP_REASON=stopped \
+    sh "$CONTROLLER" stop gnss
+grep -Fxq 'system:stop:bolide-hardware@gnss.service' "$TMP/systemctl.log"
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.state" inactive
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.reason" \
+    consumers-stopped-hardware-stopped
+
+# Re-asserting an unchanged state must not rewrite the state files or log a
+# transition: status polls repeat the same state and each rewrite forks mv
+# and logger.
+cat > "$TMP/counting-logger" <<'LOGGER'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_ROOT/state-events.log"
+LOGGER
+chmod +x "$TMP/counting-logger"
+: > "$TMP/state-events.log"
+(
+    STATE_DIR="$TMP/idempotent-state"
+    LOGGER_BIN="$TMP/counting-logger"
+    mkdir -p "$STATE_DIR"
+    eval "$(sed -n '/^log_event()/,/^fail_state()/p' "$CONTROLLER" | sed '$d')"
+    write_state demo active ready
+    write_state demo active ready
+    [ "$(wc -l < "$TMP/state-events.log")" -eq 1 ]
+    inode=$(ls -i "$STATE_DIR/demo.state")
+    write_state demo active ready
+    [ "$inode" = "$(ls -i "$STATE_DIR/demo.state")" ]
+    write_state demo active other
+    write_state demo inactive other
+    [ "$(wc -l < "$TMP/state-events.log")" -eq 3 ]
+    [ "$(cat "$STATE_DIR/demo.state")" = inactive ]
+    [ "$(cat "$STATE_DIR/demo.reason")" = other ]
+    printf 'broken' > "$STATE_DIR/demo.reason"
+    write_state demo inactive other
+    [ "$(cat "$STATE_DIR/demo.reason")" = other ]
+    [ "$(wc -l < "$TMP/state-events.log")" -eq 4 ]
+)
 
 echo "subsystemctl branch tests: ok"

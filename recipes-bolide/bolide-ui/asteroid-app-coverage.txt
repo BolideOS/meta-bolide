@@ -1,7 +1,5 @@
 package|revision|coverage|patch|scope
 asteroid-alarmclock|9f085c0afca5a086b3e367ba5b08469337e616ac|adapted+shared|asteroid-alarmclock-accessible-ui.patch|Alarm list, day selector, presenter; shared switches, spinners, headers and buttons.
-asteroid-calculator|dd2b9b93afc153c617e81e6ad77caca9162392fb|adapted+exception|asteroid-calculator-accessible-ui.patch|Display and key text scale; the fixed 5-by-4 key geometry is preserved to avoid overlapping targets.
-asteroid-calendar|f3c6a437bfeff71f457777f6e8f1d6e5674608dc|adapted+shared|asteroid-calendar-accessible-ui.patch|Agenda, month, date, event-count and recap text; shared field, spinner and action controls.
 asteroid-compass|26efd5efdb524f3ff8083f0b39ef23de57bc5805|adapted+shared|asteroid-compass-accessible-ui.patch|Heading and cardinal text; shared status page.
 asteroid-diamonds|af2e8d84617df5b1cee277d6250f96d05d7d58a6|adapted|asteroid-diamonds-accessible-ui.patch|Score, labels, tile numbers and game-over prompt, including raw Text font families.
 asteroid-flashlight|cd106ae07b9afadca712ae34a3ba8edd1a8f5148|exception|-|No text; the only action is a 100-percent-on/45-percent-off full-circle MouseArea.

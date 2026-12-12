@@ -4,6 +4,9 @@ set -eu
 
 source_dir=${1:-}
 touch_patch=${2:-}
+fuel_gauge_cycle_patch=${3:-}
+fuel_gauge_ima_patch=${4:-}
+usb_ffs_autopm_patch=${5:-}
 
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
     echo "Usage: $0 KERNEL_SOURCE_DIR [TOUCH_PATCH]" >&2
@@ -19,6 +22,46 @@ require_text()
         exit 1
     }
 }
+
+check_gpu_power_levels()
+{
+    awk '
+        /qcom,gpu-pwrlevel@[0-9]+[[:space:]]*\{/ {
+            active = 1
+            level_index = frequency = bus = bus_min = bus_max = -1
+        }
+        active && /reg = </ {
+            level_index = $3; gsub(/[^0-9]/, "", level_index)
+            level_index += 0
+        }
+        active && /qcom,gpu-freq = </ {
+            frequency = $3; gsub(/[^0-9]/, "", frequency)
+            frequency += 0
+        }
+        active && /qcom,bus-freq = </ { bus = $3; gsub(/[^0-9]/, "", bus) }
+        active && /qcom,bus-min = </ { bus_min = $3; gsub(/[^0-9]/, "", bus_min) }
+        active && /qcom,bus-max = </ { bus_max = $3; gsub(/[^0-9]/, "", bus_max) }
+        active && /^[[:space:]]*};/ {
+            if (level_index != count || frequency <= 0 || bus < 0 ||
+                bus_min < 0 || bus_max < bus_min ||
+                (count > 0 && frequency >= previous))
+                invalid = 1
+            previous = frequency
+            count++
+            active = 0
+        }
+        END {
+            exit invalid || active || count < 2 || previous != 19200000 ||
+                bus != 0 || bus_min != 0 || bus_max != 0
+        }
+    ' "$1" || {
+        echo "GPU levels must descend contiguously to a final no-bus maintenance state" >&2
+        return 1
+    }
+}
+
+check_gpu_power_levels \
+    "$source_dir/arch/arm64/boot/dts/qcom/msm8909w-gpu.dtsi"
 
 require_text \
     drivers/usb/phy/Kconfig \
@@ -402,6 +445,48 @@ if grep -Fq 'cd->easy_wakeup_enable = 1;' "$source_dir/$cyttsp5_core"; then
     echo "CYTTSP5 probe enables easy-wake before a demand lease" >&2
     exit 1
 fi
+
+fg_gen3=drivers/power/supply/qcom/qpnp-fg-gen3.c
+require_text \
+    "$fg_gen3" \
+    'static int fg_get_cycle_count(struct fg_chip *chip, int *count)'
+require_text \
+    "$fg_gen3" \
+    'case POWER_SUPPLY_PROP_CYCLE_COUNT:'
+require_text \
+    "$fg_gen3" \
+    'rc = fg_get_cycle_count(chip, &pval->intval);'
+require_text \
+    "$fg_gen3" \
+    'case POWER_SUPPLY_PROP_CYCLE_COUNTS:'
+require_text \
+    "$fg_gen3" \
+    'pval->strval = fg_get_cycle_counts(chip);'
+require_text \
+    "$fg_gen3" \
+    'if (irq_index == IMA_RDY_IRQ)'
+require_text \
+    "$fg_gen3" \
+    'continue;'
+
+awk '
+    /static int fg_register_interrupts\(/ {
+        in_register = 1
+    }
+    in_register && /if \(irq_index == IMA_RDY_IRQ\)/ {
+        in_skip = 1
+    }
+    in_skip && /continue;/ {
+        skipped = 1
+        in_skip = 0
+    }
+    END {
+        exit skipped ? 0 : 1
+    }
+' "$source_dir/$fg_gen3" || {
+    echo "Fuel-gauge IMA-ready interrupt is still requested" >&2
+    exit 1
+}
 
 awk '
     /static int cyttsp5_core_sleep_\(/ {
@@ -1041,4 +1126,69 @@ if [ -n "$touch_patch" ]; then
     }
 fi
 
-echo "Validated Beluga USB/WCNSS and CYTTSP5 candidate source invariants in $source_dir"
+if [ -n "$fuel_gauge_cycle_patch" ]; then
+    if [ ! -r "$fuel_gauge_cycle_patch" ]; then
+        echo "Missing fuel-gauge cycle-count patch: $fuel_gauge_cycle_patch" >&2
+        exit 1
+    fi
+    awk '
+        /^diff --git / {
+            changed_files++
+            if ($0 == "diff --git a/drivers/power/supply/qcom/qpnp-fg-gen3.c b/drivers/power/supply/qcom/qpnp-fg-gen3.c")
+                fg_patch++
+            else
+                unrelated = 1
+        }
+        END {
+            exit changed_files == 1 && fg_patch == 1 && !unrelated ? 0 : 1
+        }
+    ' "$fuel_gauge_cycle_patch" || {
+        echo "Fuel-gauge patch contains unrelated kernel paths" >&2
+        exit 1
+    }
+fi
+
+if [ -n "$fuel_gauge_ima_patch" ]; then
+    if [ ! -r "$fuel_gauge_ima_patch" ]; then
+        echo "Missing fuel-gauge IMA-ready patch: $fuel_gauge_ima_patch" >&2
+        exit 1
+    fi
+    awk '
+        /^diff --git / {
+            changed_files++
+            if ($0 == "diff --git a/drivers/power/supply/qcom/qpnp-fg-gen3.c b/drivers/power/supply/qcom/qpnp-fg-gen3.c")
+                fg_patch++
+            else
+                unrelated = 1
+        }
+        END {
+            exit changed_files == 1 && fg_patch == 1 && !unrelated ? 0 : 1
+        }
+    ' "$fuel_gauge_ima_patch" || {
+        echo "Fuel-gauge IMA-ready patch contains unrelated kernel paths" >&2
+        exit 1
+    }
+fi
+
+if [ -n "$usb_ffs_autopm_patch" ]; then
+    if [ ! -r "$usb_ffs_autopm_patch" ]; then
+        echo "Missing FunctionFS autopm patch: $usb_ffs_autopm_patch" >&2
+        exit 1
+    fi
+    grep -Fq 'config BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND' "$usb_ffs_autopm_patch" &&
+    grep -Fq 'IS_ENABLED(CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND)' "$usb_ffs_autopm_patch" &&
+    grep -Fq 'spin_lock_irqsave(&ffs->autopm_lock, flags);' "$usb_ffs_autopm_patch" &&
+    [ "$(grep -c '^+.*usb_gadget_autopm_get_async' "$usb_ffs_autopm_patch")" -eq 2 ] &&
+    [ "$(grep -c '^+.*usb_gadget_autopm_put_async' "$usb_ffs_autopm_patch")" -eq 2 ] &&
+    grep -Fq 'ret = usb_gadget_autopm_get_async(ffs->gadget);' "$usb_ffs_autopm_patch" &&
+    ! grep -q 'usb_gadget_vbus_draw' "$usb_ffs_autopm_patch" || {
+        echo "FunctionFS autopm patch lost its lock, gate or balanced get/put" >&2
+        exit 1
+    }
+    if grep '^diff --git ' "$usb_ffs_autopm_patch" | grep -Evq 'a/drivers/usb/gadget/(Kconfig|function/f_fs\.c|function/u_fs\.h) '; then
+        echo "FunctionFS autopm patch contains unrelated kernel paths" >&2
+        exit 1
+    fi
+fi
+
+echo "Validated Beluga USB/WCNSS, CYTTSP5 and fuel-gauge candidate source invariants in $source_dir"

@@ -4,12 +4,15 @@
 BolideOS apps. `UiScale` owns text scale, control-size minimums, and font family
 without timers or duplicate storage.
 
-The 11 Asteroid apps visible in the Beluga launcher are covered in
-`asteroid-app-coverage.txt`. Ten package-specific overlays adapt explicit text
+The 9 Asteroid apps visible in the Beluga launcher are covered in
+`asteroid-app-coverage.txt`. Eight package-specific overlays adapt explicit text
 bindings; shared `qml-asteroid` controls cover common labels, fields, headers,
 spinners, switches and icon buttons. Flashlight is the no-text exception and
-uses a nearly/full-screen hit target. Calculator, HRM, and Weather document
-their fixed-grid or decorative-glyph exceptions in the coverage manifest.
+uses a nearly/full-screen hit target. HRM and Weather document
+their fixed-grid or decorative-glyph exceptions in the coverage manifest. The
+stock calculator and calendar are replaced by `bolide-calculator` and
+`bolide-calendar`, which use `UiScale` directly and are tested in their own
+source trees.
 
 Run the module contract and the exact-revision source audit from this recipe:
 

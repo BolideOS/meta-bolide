@@ -14,6 +14,40 @@ BolideOS is not a fork of AsteroidOS — these are independent apps that install
 | [bolide-fitness](https://github.com/BolideOS/bolide-fitness) | Workout & fitness — HR zones, GPS tracks, activity types |
 | [meta-bolide](https://github.com/BolideOS/meta-bolide) | Yocto/OE layer for building BolideOS apps |
 
+## Beluga native power ownership
+
+Beluga starts `bolide-powerd` in native display mode. Powerd shares its
+system-bus connection with Lipstick's compositor grant and, only after that
+grant, owns `com.nokia.mce` as a compatibility service. The installed MCE
+package remains available for rollback, but `mce.service` is masked and has no
+boot symlink. DSME and timed remain the safety and RTC/alarm owners.
+
+Timed also requires `tzdata-timed`: ordinary zoneinfo does not provide its
+timezone alias database. Its timezone-link directory is writable only by root
+and the existing `sailfish-datetime` group, allowing the user-owned service to
+apply validated timezone changes without broader capabilities.
+The image's system localtime link follows timed's managed link so Settings,
+watch faces and daemon-local timestamps use the same timezone.
+
+Native blanking uses a seven-second inactivity timeout, serializes touch with
+panel transitions, translates existing MCE clients through powerd and refreshes
+battery/charger state from kernel uevents. The suspend helper waits for
+powerd/compositor readiness and never restarts MCE.
+
+Background lifecycle compatibility requests preserve the panel state when
+there is no UI or physical-wake demand. Restoring a warm user session for
+sync, audio or a pending alarm must not itself request display-on or restart
+the shell because that unrequested display transition failed. UI/physical
+wakes still request on; requests without the new field retain legacy behavior.
+A failed panel request or readback rejects the transaction with a visible
+fault, but retains an already healthy user/compositor session instead of
+restarting it.
+
+If native qualification fails, `/usr/libexec/bolide-rollback-native-mce`
+removes the native-only mask/drop-in, stops the bridge owner, starts MCE and
+powerd, restarts the shell so Lipstick discards the old grant, and restarts the
+suspend initializer.
+
 ## Install on a watch
 
 ```bash
@@ -51,9 +85,67 @@ On an upgrade, its guard refuses to proceed if the old package still owns any
 of those live paths or ownership cannot be verified. Do not remove the legacy
 package or bypass the guard: opkg can unlink the old-owned data.
 
+### Opt-in native display receiver
+
+The Lipstick recipe also exports `org.bolideos.Compositor.Power1` at `/`.
+This receiver is dormant until a connection from the process currently
+owning `org.bolideos.powerd` acquires it. The grant is bound to that
+connection's unique D-Bus name; MCE, owner loss and competing-controller
+conflicts are fail-closed. Stock MCE display updates remain unchanged when no
+grant has ever been acquired.
+
+Owner loss revokes every write permission but permits explicit reauthorization
+by a replacement powerd connection after the former unique connection has
+exited. The replacement must own the powerd name and pass the same MCE-owner
+checks; a still-live former connection or foreign-MCE conflict cannot be
+bypassed. No display operation is automatically replayed on restart.
+
+The grant's trace flag only enables the compositor's existing `frameSwapped`
+callback and a `FramePresented(qlonglong monotonicNs)` instrumentation
+signal. It adds no trace timestamp, logging or polling when disabled and is
+not proof that a particular optical frame was visible. This patch exposes a
+receiver only; it does not select the native backend or change the boot
+interlock.
+
+Run the isolated host receiver regression with:
+
+```bash
+recipes-nemomobile/lipstick/tests/test-compositor-power.sh
+```
+
+It applies the pinned 0001-0008 stack from the local Lipstick cache and
+exercises grant ownership, conflict revocation, sender rejection and optional
+frame tracing on a private `dbus-run-session` bus. It neither fetches nor
+touches a device.
+
+### Opt-in Catfish NanoHub host backend
+
+The `lcd-tools` bbappend adds a write-only NanoHub implementation for Catfish
+time, heart-rate, motion and step-counter controls. It is dormant by default:
+the Hybris `libmcutool.so` path is unchanged unless one invocation explicitly
+sets `LCD_TOOLS_NATIVE_NANOHUB=1`. The native backend has no periodic service,
+read operation, firmware, flash, OLED loadswitch or `prepare-timepiece`
+capability. Safe sysfs writes are limited to the documented mutex and
+ambient/normal mode values.
+
+The host-only protocol, safety, timeout and short-write fixture is:
+
+```bash
+tests/run-nanohub-tests.sh
+```
+
+Run that script from a clean checkout of the pinned lcd-tools patch result.
+The synthetic trace fixture emits no output unless passed `--trace` and uses
+fixed, non-user values. `tests/catfish-live-guard.sh` is the mandatory
+fail-closed wrapper for any later live test; it rejects unknown/raw/destructive
+operations and requires exact serial, recovery acknowledgements and a bounded
+host log. Root feasibility, anti-brick rehearsal, safety tiers and the paired
+Catfish A0-A4 evidence plan are recorded in
+`../CATFISH_MCU_RE_FEASIBILITY.md`.
+
 ## Beluga optional subsystem lifecycle
 
-The Beluga image keeps MCE, DSME, timed, charger/fuel-gauge handling and USB
+The Beluga image keeps DSME, timed, charger/fuel-gauge handling and USB
 recovery services in the normal boot graph. Optional Wi-Fi, Bluetooth, audio,
 GNSS and sensor stacks are packaged but disabled by default. Start or stop a
 complete dependency graph through one of these system units:
@@ -73,11 +165,16 @@ Stop uses the same instance name and reverses the consumer-prerequisite order:
 systemctl stop bolide-subsystem@wifi.service
 ```
 
-The sensor and touch units leave hardware teardown to systemd's ordered
+All seven bundle units leave hardware teardown to systemd's ordered
 `StopWhenUnneeded` job rather than waiting for that job from `ExecStop`.
-Sensor status verifies the Android services stopped; touch status requires
-the hardware unit to stop and easy-wake to read back as `0`. An accepted
-stop job alone does not certify teardown.
+Status finalizes the pending stop only after the hardware unit terminates
+and its fresh result plus hardware liveness agree. Sensor status also verifies
+the Android services stopped; touch status requires easy-wake to read back
+as `0`. Failed or missing terminal evidence remains a fault; qualified
+Wi-Fi/Bluetooth/audio/modem collapse uncertainty remains degraded. An accepted stop job
+alone does not certify teardown. Direct out-of-unit stops remain synchronous
+and wait for a hardware unit that systemd is already deactivating instead of
+running a second teardown beside it.
 
 The controller records `active`, `inactive`, `degraded` or `faulted` state plus
 the reason below `/run/bolide/subsystems/`. A degraded GNSS request means the
@@ -88,12 +185,12 @@ synthesizes a successful GPS result. Inspect state with:
 /usr/libexec/bolide-subsystemctl status
 ```
 
-Wi-Fi, audio and modem terminal stop pairs are machine-readable for powerd. A
+Wi-Fi, Bluetooth, audio and modem terminal stop pairs are machine-readable for powerd. A
 successful complete stop is `<subsystem>.state=inactive` with reason
 `consumers-stopped-hardware-stopped`. `degraded` is reserved for a post-OFFLINE
-PIL release whose remaining Wi-Fi/audio/modem rail or lock collapse evidence is
+PIL release whose remaining Wi-Fi/Bluetooth/audio/modem rail or lock collapse evidence is
 missing, unreadable, retained or unconfigured: the hardware reason must be
-`wifi-collapse-*`, `audio-collapse-*` or `modem-collapse-*`, and the top-level reason is exactly
+`wifi-collapse-*`, `bluetooth-collapse-*`, `audio-collapse-*` or `modem-collapse-*`, and the top-level reason is exactly
 `consumers-stopped;hardware-degraded:<hardware-reason>`. A core still ONLINE,
 OFFLINING or unavailable, an unconfirmed or retained PIL reference/control, a
 retained module, or missing PIL state is instead `faulted` with
@@ -138,6 +235,14 @@ disabled rather than masked. `bolide-powerd.service` no longer pulls in BlueZ
 at boot, and lower-level ConnMan/BlueZ/SensorFW starts receive matching
 prerequisite drop-ins so a partial graph cannot be started accidentally.
 
+Beluga sensor hardware restart recreates the OPPO data/control nodes. The
+controller re-applies the boot-matched `snshub_data`/`sns_batch` `0664` and
+`std_sns` `0777` modes before starting the vendor HAL, and treats missing or
+wrong-mode nodes as a liveness fault. When the vendor Binder service is
+unavailable, the Beluga plugin backs off fault-state HIDL discovery to once
+per 30 seconds; healthy step/HR delivery uses the existing event path and does
+not enter that retry delay.
+
 The Beluga SensorFW Binder plugin has an opt-in
 `stepcounter/binder_diagnostics` setting, disabled by default. It records
 the selected hardware counter, the existing Binder setup results, and the
@@ -153,6 +258,16 @@ standby, or the number of HAL requests. For a controlled diagnostic run, use
 a temporary copy of the active primary SensorFW configuration; preserve the
 normal config directory and service arguments, and restore the stock
 invocation afterward.
+The core step-counter channel relays its timestamped `StepCounterChanged`
+D-Bus signal only when a real value changes. Powerd consumes that signal for
+immediate atomic persistence; there is no new timer or polling path. Reproduce
+the patched channel/adaptor wire contract without a device using the pinned
+patched SensorFW source:
+
+```bash
+recipes-nemomobile/sensorfw/tests/test-step-signal-relay.sh \
+  /path/to/bitbake/work/sensorfw/+git/git
+```
 
 The stock Beluga SensorFW core is built without the optional MCE or Luna
 screen watcher. A verified on/off/on observation on the watch emitted Binder
@@ -173,17 +288,43 @@ requires matching driver uevent plus an explicit production `gesture=0x01`
 (decimal `1` is accepted only in source-test fixtures). Any ambiguous,
 missing, moved or mismatched node faults the transaction.
 
-Touch writes happen only after MCE is stably reporting display ON. If the
-driver says `sleep_status=off` or MCE reports OFF, the controller faults with
+Touch writes happen only after powerd verifies `display_on=true` with applied
+state. If the driver says `sleep_status=off` or powerd reports OFF, the controller faults with
 `touch-display-must-be-on`; Powerd DisplayController owns the wake/blank
 transaction and retries only after it has verified ON. Start writes `1` and
 stop writes `0`, and both require exact read-back plus display-stable
-verification. A rejected
+verification. Settled touch-only transitions use the direct hardware/consumer
+commands instead of a systemd unit handshake; start keeps a bounded 100 ms
+display settle. Stop retries a rejected or mismatched `0` write twelve times at
+100 ms spacing (bounded by the 1.2-second physical-off grace), and status
+preserves that retryable touch reason instead of replacing it with a generic
+hardware-unit fault. Powerd reconciles a touch-only retry after 250 ms. A rejected
 sysfs write, including driver `-EBUSY`, is a fault suitable for retry, never
 degraded success. The kernel applies `0` on the next blank as physical touch
 power-off and `1` on the next blank as tap easy wake. This policy never writes
-`sleep_status`, `gesture`, regulators or wake masks; button/lift wake, alarm,
-MCE and charger wake paths are unchanged.
+`sleep_status`, `gesture`, regulators or wake masks; button/lift, timed and
+charger wake paths are owned by powerd and retained timed/DSME services.
+
+### Candidate Beluga GPU power-level correction
+
+The downstream GPU table is corrected to descending 307.2/200 MHz operating
+levels followed by a 19.2 MHz maintenance level with no bus vote. KGSL excludes
+the final level from governors; the old ascending table made `powersave`
+select 307.2 MHz instead of a lower operating rate. No clock rate, voltage,
+sensor or wake source is added or removed.
+
+The boot policy selects the maximum operating frequency as KGSL's wake
+default by reading the actual frequency-to-index table, with verified
+read-back. This preserves the former 307.2 MHz wake rate on both old and
+corrected kernels; `default_pwrlevel` is not an idle-frequency control.
+Idle remains governed by devfreq and the existing clock/power-collapse paths.
+The kernel source gate rejects unordered levels or a retained maintenance
+bus vote. Host policy tests cover both table orders and invalid metadata.
+
+This is a candidate until matched physical-button wake/navigation and
+detached power measurements pass. A cached `gpuclk` value or generic runtime
+PM `active` state does not establish that the GPU remains powered during
+suspend. No standby saving or 770 ms wake qualification is claimed.
 
 ### Candidate USB device-suspend LPM
 
@@ -196,15 +337,57 @@ unchanged. This is source-ready only: a later candidate-image A/B must qualify
 connected and charging suspend, resume, USB reconnection, ADB and charger
 current before accepting the capability.
 
-The suspend helper is a one-shot initializer. It enables autosleep, waits for
-the compositor to become ready, then performs at most one MCE restart and
-observes bounded MCE/`mce_mux` settlement. It never writes
+#### Candidate FunctionFS bus-suspend release (default off)
+
+`0027-usb-f_fs-release-autopm-on-bus-suspend.patch` adds
+`CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND` (default `n`, depends on
+`USB_F_FS` and the option above; not in `power-optimize.cfg`, and the config
+verifier rejects `=y`). FunctionFS holds a UDC runtime-PM reference while
+enabled, which kept `78d9000.usb` an active wake source for hours after a
+connected host suspended the bus. With the option, the reference is dropped on
+bus suspend and retaken on resume; a flag under a dedicated lock keeps the
+get/put balanced across enable, disable, bus reset, failed enable and unbind.
+
+* Only connected USB host suspend is targeted. It does not address the worn
+  discharge rate.
+* The 2 mA suspend current policy (`usb_gadget_vbus_draw` in the composite
+  core) is untouched.
+* With the option off every get/put call site is the stock code (`IS_ENABLED`
+  guarded), so behaviour is unchanged; the pre-existing unbalanced put after a
+  failed enable and the leak on unbind remain in that mode. With the option on,
+  a flag under a dedicated lock fixes both, only the active function instance
+  releases on unbind, and a failed get holds nothing.
+* Qualification build: set `BOLIDE_QUALIFY_FFS_BUS_SUSPEND = "1"` (for example
+  in `local.conf`). It merges `qualify-ffs-bus-suspend.cfg`, warns loudly, and
+  the config verifier then requires the option `=y`; every other build requires
+  it unset. Never set this in production images.
+* With the option on, a failed PM get fails the enable (endpoints disabled, no
+  `FUNCTIONFS_ENABLE`, error returned to the composite core). On resume the
+  callback cannot fail: the bus has resumed, so the event is still sent, the
+  failure is logged (`f_fs: UDC PM get failed on resume`) and the next resume
+  or enable retries. A missing gadget returns -ENODEV (so enable fails).
+  Source trace (kernel 4.9 tree): the held parent is the `ci13xxx_msm` platform
+  device, set `pm_runtime_no_callbacks()`, so `runtime_error` (only written in
+  `rpm_callback()`) is never set on it. At call time the get can only fail with
+  -EACCES (runtime PM disabled: system-sleep late window or `ci13xxx_msm_remove`)
+  or -ENODEV; both already make `rpm_check_suspend_allowed()` refuse a runtime
+  suspend. An `RPM_ASYNC` resume that is merely queued returns 0 and its later
+  outcome is invisible to this code. A balanced `get_noresume` fallback was
+  evaluated and not added: it cannot wake a suspended device, is redundant while
+  the error persists, and would suppress the resume retry. Whether adbd and the
+  PHY survive LPM resume with the option on is still unproven; qualification
+  needs the on-device A/B and is not a source-ready safety claim.
+* Not qualified: no savings are claimed. ADB, adbd across LPM resume, charger
+  current and reconnect need a matched on-device A/B, and flashing needs
+  explicit approval.
+* `tests/test-kernel-power-candidates.sh` runs a lifecycle model built from the
+  patch's real helper, with the option off and on.
+
+The suspend helper is a one-shot initializer. It enables autosleep only after
+the compositor and native powerd display owner are ready. It never writes
 `/sys/power/wake_unlock`, does not disable fuel-gauge wakeup, and does not
-`Require=mce.service`, so the restart cannot stop the helper. A compositor
-timeout records degraded state and never triggers a restart. Set
-`BOLIDE_MCE_RESTART_AFTER_COMPOSITOR_READY=0` in
-`/etc/bolide/suspend-policy.conf` only after the registration path is qualified
-without restart.
+depend on `mce.service`. A compositor timeout records degraded state; a native
+powerd timeout is terminal. It does not restart or settle any MCE wake lock.
 
 Journald has one canonical persistent configuration:
 `/etc/systemd/journald.conf.d/99-bolide-persistent.conf`. It is capped at 8 MiB,
@@ -217,12 +400,35 @@ always issues verified terminal stops for NGFD, PulseAudio and its socket.
 On stop, Wi-Fi now unloads `wlan` before writing the Kconfig-gated
 `/sys/kernel/boot_wcnss/boot` control. That control only releases the WCNSS
 driver's own `subsystem_put` reference; it does not force shutdown while other
-holders remain. Audio unloads consumers/modules in reverse dependency order and
-writes `0` to the existing `/sys/kernel/boot_adsp/boot` loader control, whose
-driver releases a `modem` PIL reference on Beluga; there is no separate ADSP
-subsystem node. Wi-Fi therefore requires the matching `wcnss` subsystem, and
-audio requires the matching `modem` subsystem, to reach `OFFLINE`. There is no
-guessed subsystem index and no force-shutdown sysfs path.
+holders remain. Audio start runs `rmt_storage` first, loads the audio modules,
+writes `1` to `/sys/kernel/boot_adsp/boot` (asynchronous) and waits for the
+`modem` subsystem to reach `ONLINE`; without a running `rmt_storage` the modem
+never comes up. Audio stop **does not unload the audio modules**: `rmmod`
+hangs on Beluga (`audio_stub`, `audio_tfa98xx`) and `audio_bg_glink` and
+`audio_hdmi` cannot load at all, so the modules stay resident and a later start
+only re-writes the loader control. Stop stops the consumers, writes `0` to
+`boot_adsp/boot`, whose driver releases a `modem` PIL reference on Beluga (there
+is no separate ADSP subsystem node), waits for the modem to be `OFFLINE`, and
+only then stops `rmt_storage`, because the modem's `restart_level` is `SYSTEM`
+and losing its storage service while it is online reboots the watch. Wi-Fi
+therefore requires the matching `wcnss` subsystem, and audio requires the
+matching `modem` subsystem, to reach `OFFLINE`. There is no guessed subsystem
+index and no force-shutdown sysfs path. The `boot_adsp/boot` control is
+root-only, so `require-hardware audio`, which the PulseAudio, NGFD and profiled
+units run as the session user through `ExecCondition`, tests that the control
+exists rather than that it is writable. `user_start` waits for a started user
+unit to become `active` (`BOLIDE_SYSTEMD_START_WAIT_SECONDS`, default 30) and
+clears a stale `failed` state before queuing it.
+
+Bluetooth shares that WCNSS reference. The Bluetooth HAL opens its SMD
+channels immediately, but Pronto creates them only after the host NV download,
+about 3.5-4 s after the core boots, and `msm_smd_tty` gives up after 2 s and
+shuts the core down again. Bluetooth start therefore holds `boot_wcnss/boot`
+first, waits until `BOLIDE_WCNSS_BT_SETTLE_SECONDS` (default 8) have passed
+since a fresh hold, and only then starts the HAL. A hold taken earlier, for
+example by Wi-Fi, is not waited for again. Each of Wi-Fi and Bluetooth releases
+the reference only when the other consumer (the `wlan` module or the BT HAL)
+is no longer present, after finishing its own teardown.
 
 `OFFLINE` proves the kernel reference-counted PIL shutdown path completed, but
 the source still intentionally leaves Wi-Fi/audio/modem `degraded` by default. The
@@ -246,7 +452,7 @@ direct ConnMan, BlueZ or SensorFW start cannot omit its hardware prerequisites.
 The `asteroid-image` rootfs post-process rejects missing bundle/drop-in files,
 incorrect mask manager scope, re-enabled default user/system links, the old
 HAL rename/kill helper, unsafe Android init starts, or conflicting journald
-settings. It also verifies required MCE/DSME/android-init/USB/ADB/pm-service/
+settings. It also verifies required powerd/DSME/android-init/USB/ADB/pm-service/
 charger dependencies and verifies each drop-in only after its base unit exists.
 This validates image construction only; suspend residency, wake
 locks, radio restart, native GNSS, SensorFW sampling and alarm/charger behavior
@@ -266,7 +472,7 @@ The image keeps the user session resident in both compatibility and Week mode.
 `bolide-user-lifecycle-init.service` preserves cold-boot alarm evidence, and
 `bolide-user-warm.service` runs after powerd to enable linger, start the session,
 verify the compositor/shell, and reassert display-off under a warmup lock.
-Week therefore blanks MCE and removes optional hardware without paying a cold
+Week therefore blanks the native display and removes optional hardware without paying a cold
 shell/compositor start on the next button press.
 
 `bolide-powerd` owns the file transaction. Write the complete request to a
@@ -413,3 +619,15 @@ Run the user lifecycle tests with:
 ```bash
 sh recipes-bolide/bolide-user-lifecycle/tests/test-user-lifecycle.sh
 ```
+
+### Isolated qualification image builds
+
+An opt-in qualification image built with a non-default `DEPLOY_DIR_IMAGE` can
+be checked with
+`asteroid/scripts/verify-beluga-artifacts.sh --deploy-dir <dir>`; the default
+`--rootfs`/`--boot` follow that directory, and the stable
+`asteroid-image-beluga.rootfs.ext4` link there must still resolve to the same
+rootfs and `IMAGE_NAME`. An explicitly passed `--rootfs`/`--boot` is never
+overridden. An alternate `DEPLOY_DIR_IMAGE` can make BitBake sstate cleanup
+remove the canonical deploy artifacts, so afterwards the normal image must be
+rebuilt and strictly verified.

@@ -16,12 +16,12 @@ if grep -q '^After=' "$POLICY_PATH"; then
     echo "lifecycle path ordering cycles with paths.target" >&2
     exit 1
 fi
-grep -q '^Wants=mce.service$' "$INIT_UNIT"
-grep -q '^After=.*mce.service' "$INIT_UNIT"
-if grep -q '^Before=.*mce.service' "$INIT_UNIT"; then
-    echo "lifecycle init can call MCE before MCE is available" >&2
+if grep -q 'mce.service' "$INIT_UNIT"; then
+    echo "lifecycle init still depends on MCE" >&2
     exit 1
 fi
+grep -q '^Wants=bolide-powerd.service$' "$INIT_UNIT"
+grep -q '^After=.*bolide-powerd.service' "$INIT_UNIT"
 grep -q '^TimeoutStartSec=480$' "$INIT_UNIT"
 grep -q '^TimeoutStartSec=480$' "$RESTORE_UNIT"
 for unit in "$POLICY_UNIT" "$RESTORE_UNIT"; do
@@ -39,6 +39,25 @@ grep -q '^TimeoutStartSec=480$' "$POLICY_UNIT"
 grep -q '^SystemdService=bolide-user-restore.service$' "$RESTORE_SERVICE"
 grep -q '^After=.*bolide-powerd.service' "$WARM_UNIT"
 grep -q 'warm-week' "$WARM_UNIT"
+# A failed or slow warm session must never stop suspend: nothing may hard-depend
+# on the warm or init units, and the suspend helper only orders after them.
+LAYER_ROOT="$BASE/../.."
+hard_dep_files=$(timeout 30 find "$LAYER_ROOT" -type f \
+    \( -name '*.service' -o -name '*.path' -o -name '*.target' \
+    -o -name '*.timer' -o -name '*.socket' -o -name '*.conf' \) \
+    -not -path '*/.git/*' -exec grep -lE \
+    '^(Requires|Requisite|BindsTo|PartOf|Upholds)=.*bolide-user-(warm|lifecycle-init)\.service' \
+    {} + || true)
+if [ -n "$hard_dep_files" ]; then
+    echo "hard dependency on warm/init unit: $hard_dep_files" >&2
+    exit 1
+fi
+SUSPEND_UNIT="$LAYER_ROOT/recipes-bolide/bolide-power-config/bolide-power-config/suspend-helper.service"
+grep -q '^Wants=.*bolide-user-lifecycle-init.service' "$SUSPEND_UNIT"
+grep -q '^Wants=.*bolide-user-warm.service' "$SUSPEND_UNIT"
+grep -q '^After=.*bolide-user-lifecycle-init.service.*bolide-user-warm.service' \
+    "$SUSPEND_UNIT"
+grep -q '^TimeoutStartSec=240$' "$WARM_UNIT"
 grep -q 'BOLIDE_FLOCK_BIN:-/usr/bin/flock.util-linux' "$CONTROLLER"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bolide-user-lifecycle.XXXXXX")
 trap 'find "$TMP" -depth -delete' EXIT
@@ -78,6 +97,9 @@ BOLIDE_USER_RESTORE_SECONDS=2
 BOLIDE_USER_RESTORE_RETRIES=1
 BOLIDE_USER_REQUEST_MAX_AGE_SECONDS=60
 BOLIDE_USER_STOP_GRACE_SECONDS=1
+BOLIDE_USER_CANCEL_UI_SECONDS=1
+BOLIDE_USER_DISPLAY_OFF_SECONDS=4
+BOLIDE_USER_DISPLAY_OFF_RETRY_SECONDS=2
 BOLIDE_USER_SHELL_SERVICE=bolide-shell.service
 EOF
 
@@ -163,6 +185,9 @@ case "$command:$unit" in
             : > "$TEST_ROOT/run/user/1000/bus"
             : > "$TEST_ROOT/shell.active"
             : > "$TEST_ROOT/compositor.active"
+        fi
+        if [ "${TEST_DISPLAY_ON_AFTER_WARM:-0}" -eq 1 ]; then
+            echo on > "$TEST_ROOT/display.state"
         fi
         if [ "${TEST_CANCEL_AFTER_WARM:-0}" -eq 1 ]; then
             generation=$(sed -n 's/^generation=//p' \
@@ -321,7 +346,8 @@ case "$*" in
         echo 'boolean false'
         ;;
     *GetDisplayState*)
-        if [ "$(cat "$TEST_ROOT/display.state")" = on ]; then
+        if [ "${TEST_DISPLAY_READBACK_OFF:-0}" -eq 0 ] &&
+            [ "$(cat "$TEST_ROOT/display.state")" = on ]; then
             printf '%s\n' \
                 'string "{"state_status":"applied","display_on":true}"'
         else
@@ -330,6 +356,24 @@ case "$*" in
         fi
         ;;
     *RequestDisplayState*)
+        off_request=0
+        case "$*" in
+            *boolean:false*)
+                echo request >> "$TEST_ROOT/display-off-requests"
+                off_request=$(wc -l < "$TEST_ROOT/display-off-requests")
+                ;;
+        esac
+        [ "${TEST_DISPLAY_REQUEST_FAIL:-0}" -eq 0 ] || exit 1
+        if [ "$off_request" -gt 0 ]; then
+            # Powerd not ready yet: the first N requests fail with no effect.
+            [ "$off_request" -gt "${TEST_DISPLAY_REQUEST_FAIL_BEFORE:-0}" ] ||
+                exit 1
+            # Reply times out, but powerd blanks the panel anyway.
+            if [ "${TEST_DISPLAY_REQUEST_TIMEOUT_BUT_OFF:-0}" -eq 1 ]; then
+                echo off > "$TEST_ROOT/display.state"
+                exit 1
+            fi
+        fi
         case "$*" in
             *boolean:false*)
                 echo off > "$TEST_ROOT/display.state"
@@ -526,6 +570,65 @@ assert_file "$BOLIDE_USER_STATE_DIR/applied" off
 assert_absent "$BOLIDE_USER_STATE_DIR/warmup.lock"
 assert_file "$TMP/var/mode" week
 
+# Cold boot with USB: powerd may not answer the first display-off requests.
+# Warm retries within a bounded budget instead of failing display-off-failed.
+display_off_requests()
+{
+    if [ -f "$TMP/display-off-requests" ]; then
+        wc -l < "$TMP/display-off-requests" | tr -d ' '
+    else
+        echo 0
+    fi
+}
+
+cold_warm_boot()
+{
+    echo inactive > "$TMP/user.state"
+    rm -f "$TMP/run/user/1000/bus" "$TMP/shell.active" \
+        "$TMP/compositor.active" "$TMP/display-off-requests"
+    echo "$1" > "$TMP/display.state"
+}
+
+# Fast path: powerd already reports display-off, so no request and no retry.
+cold_warm_boot off
+sh "$CONTROLLER" warm-week
+[ "$(display_off_requests)" -eq 0 ]
+assert_file "$BOLIDE_USER_STATE_DIR/applied" off
+
+# Early requests fail, a later retry succeeds.
+cold_warm_boot on
+TEST_DISPLAY_REQUEST_FAIL_BEFORE=1 sh "$CONTROLLER" warm-week
+[ "$(display_off_requests)" -eq 2 ]
+assert_file "$TMP/display.state" off
+assert_file "$BOLIDE_USER_STATE_DIR/applied" off
+assert_absent "$BOLIDE_USER_STATE_DIR/warmup.lock"
+
+# The request reply times out but powerd blanks anyway: warm still succeeds.
+cold_warm_boot on
+TEST_DISPLAY_REQUEST_TIMEOUT_BUT_OFF=1 sh "$CONTROLLER" warm-week
+[ "$(display_off_requests)" -eq 1 ]
+assert_file "$BOLIDE_USER_STATE_DIR/applied" off
+assert_absent "$BOLIDE_USER_STATE_DIR/warmup.lock"
+
+# Powerd never turns the display off: the retry window is bounded, the warm
+# lock is dropped, and warm-week reports failure without touching the mode.
+cold_warm_boot on
+set +e
+/usr/bin/timeout 30 env TEST_DISPLAY_REQUEST_FAIL=1 \
+    sh "$CONTROLLER" warm-week
+warm_status=$?
+set -e
+if [ "$warm_status" -eq 0 ] || [ "$warm_status" -eq 124 ]; then
+    echo "exhausted display-off retries gave status $warm_status" >&2
+    exit 1
+fi
+[ "$(display_off_requests)" -eq 2 ]
+assert_absent "$BOLIDE_USER_STATE_DIR/warmup.lock"
+assert_file "$TMP/var/mode" week
+assert_file "$TMP/user.state" active
+rm -f "$TMP/display-off-requests"
+echo off > "$TMP/display.state"
+
 # Wake restoration starts user manager/compositor without re-enabling linger.
 rm -f "$TMP/busctl.probe-count"
 busctl_probe_count=$(grep -c '^busctl-shell-state:' \
@@ -689,6 +792,50 @@ echo compat > "$TMP/var/mode"
 sh "$CONTROLLER" restore
 assert_file "$TMP/user.state" active
 
+# Background compatibility does not wake or restart a healthy warm shell.
+echo off > "$TMP/display.state"
+write_compat_request
+printf 'display=preserve\n' >> "$BOLIDE_USER_REQUEST_FILE"
+preserve_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+preserve_display_count=$(grep -c '^display-on$' "$TMP/systemctl.log" || true)
+TEST_DISPLAY_REQUEST_FAIL=1 sh "$CONTROLLER" consume-request
+assert_file "$TMP/display.state" off
+assert_file "$TMP/user.state" active
+assert_file "$TMP/state/reason" compat-request-applied-display-preserved
+[ "$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)" -eq "$preserve_restart_count" ]
+[ "$(grep -c '^display-on$' "$TMP/systemctl.log" || true)" -eq "$preserve_display_count" ]
+
+write_compat_request
+printf 'display=off\n' >> "$BOLIDE_USER_REQUEST_FILE"
+if sh "$CONTROLLER" consume-request; then
+    echo "invalid compat display policy was accepted" >&2
+    exit 1
+fi
+assert_file "$TMP/display.state" off
+[ "$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)" -eq "$preserve_restart_count" ]
+write_compat_request
+sh "$CONTROLLER" consume-request
+assert_file "$TMP/display.state" on
+
+for display_failure in TEST_DISPLAY_REQUEST_FAIL TEST_DISPLAY_READBACK_OFF; do
+    echo off > "$TMP/display.state"
+    write_compat_request
+    display_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+    if env "$display_failure=1" sh "$CONTROLLER" consume-request; then
+        echo "failed compatibility display restoration was accepted" >&2
+        exit 1
+    fi
+    assert_file "$TMP/user.state" active
+    assert_file "$TMP/var/mode" compat
+    assert_file "$TMP/state/applied" faulted
+    assert_file "$TMP/state/reason" \
+        "compat request display restore failed; user UI retained"
+    [ "$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)" -eq "$display_restart_count" ]
+done
+write_compat_request
+sh "$CONTROLLER" consume-request
+assert_file "$TMP/display.state" on
+
 # Active alarm/pairing/workout lease blocks a Week stop.
 cat > "$BOLIDE_USER_LEASE_DIR/alarm-test.lease" <<'EOF'
 version=1
@@ -849,17 +996,52 @@ assert_absent "$BOLIDE_USER_VAR_DIR/stop-in-progress"
 rm -f "$BOLIDE_USER_LEASE_DIR/ui-cancel.lease" \
     "$BOLIDE_USER_STATE_DIR/stop.cancel"
 
-# A cancel published after the warm shell check is rechecked and rolled back.
+# A cancel published after the warm shell check must keep the healthy session:
+# restarting it would kill the shell the user just woke the watch to use.
 echo compat > "$TMP/var/mode"
 write_week_request
+restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
 if TEST_CANCEL_AFTER_WARM=1 sh "$CONTROLLER" consume-request; then
     echo "post-warm cancellation unexpectedly committed Week" >&2
     exit 1
 fi
 assert_file "$TMP/user.state" active
-assert_file "$TMP/var/mode" compat-emergency
-assert_file "$BOLIDE_USER_STATE_DIR/applied" faulted
+assert_file "$TMP/var/mode" compat
+assert_file "$BOLIDE_USER_STATE_DIR/applied" on
+new_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+[ "$new_restart_count" -eq "$restart_count" ] ||
+    {
+        echo "post-warm cancellation restarted a healthy user session" >&2
+        exit 1
+    }
+assert_absent "$BOLIDE_USER_STATE_DIR/stop.lock"
 assert_absent "$BOLIDE_USER_VAR_DIR/stop-in-progress"
+assert_absent "$BOLIDE_USER_STATE_DIR/timed-loss.expected"
+rm -f "$BOLIDE_USER_LEASE_DIR/ui-after-warm.lease" \
+    "$BOLIDE_USER_STATE_DIR/stop.cancel"
+
+# A user waking the display during the transaction, so powerd refuses to turn
+# it off again, also keeps the healthy session.
+echo compat > "$TMP/var/mode"
+write_week_request
+restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+if TEST_DISPLAY_ON_AFTER_WARM=1 TEST_DISPLAY_REQUEST_FAIL=1 \
+    sh "$CONTROLLER" consume-request; then
+    echo "display-on during warm unexpectedly committed Week" >&2
+    exit 1
+fi
+assert_file "$TMP/user.state" active
+assert_file "$TMP/var/mode" compat
+assert_file "$BOLIDE_USER_STATE_DIR/applied" on
+new_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+[ "$new_restart_count" -eq "$restart_count" ] ||
+    {
+        echo "display-on during warm restarted a healthy user session" >&2
+        exit 1
+    }
+assert_absent "$BOLIDE_USER_STATE_DIR/stop.lock"
+assert_absent "$BOLIDE_USER_VAR_DIR/stop-in-progress"
+echo off > "$TMP/display.state"
 
 # A fully exhausted retry budget reaches emergency ADB/display fallback before
 # the systemd stop timeout can terminate the transaction.

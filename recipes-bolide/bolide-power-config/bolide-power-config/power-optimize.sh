@@ -135,14 +135,51 @@ ulimit -c 0 2>/dev/null
 echo 128 > /proc/sys/fs/inotify/max_user_watches 2>/dev/null
 echo 64 > /proc/sys/fs/inotify/max_user_instances 2>/dev/null
 
-# --- GPU power: force lowest power state when idle ---
-for f in /sys/class/kgsl/kgsl-3d0/default_pwrlevel; do
-    # Set to highest numbered level (lowest power)
-    max=$(cat /sys/class/kgsl/kgsl-3d0/num_pwrlevels 2>/dev/null)
-    if [ -n "$max" ] && [ "$max" -gt 0 ]; then
-        echo $((max - 1)) > "$f" 2>/dev/null
+# KGSL uses default_pwrlevel on wake, not for idle. Discover the maximum
+# operating rate so wake stays fast with either the old or corrected table.
+configure_gpu_wake_level()
+{
+    gpu_dir=$1
+    levels=$(cat "$gpu_dir/num_pwrlevels") || return 1
+    case "$levels" in
+        ''|*[!0-9]*)
+            echo "GPU wake policy: invalid power-level count" >&2
+            return 1
+            ;;
+    esac
+    if ! level=$(awk -v expected="$levels" '
+        BEGIN { count = 0; maximum = 0; selected = -1 }
+        {
+            for (i = 1; i <= NF; i++) {
+                if ($i !~ /^[0-9]+$/ || $i <= 0)
+                    invalid = 1
+                if ($i > maximum) {
+                    maximum = $i
+                    selected = count
+                }
+                count++
+            }
+        }
+        END {
+            if (invalid || count == 0 || count != expected)
+                exit 1
+            print selected
+        }
+    ' "$gpu_dir/freq_table_mhz"); then
+        echo "GPU wake policy: invalid or unavailable frequency table" >&2
+        return 1
     fi
-done
+    if ! printf '%s\n' "$level" > "$gpu_dir/default_pwrlevel"; then
+        echo "GPU wake policy: cannot set wake level $level" >&2
+        return 1
+    fi
+    applied=$(cat "$gpu_dir/default_pwrlevel") || return 1
+    if [ "$applied" != "$level" ]; then
+        echo "GPU wake policy: requested $level, read back $applied" >&2
+        return 1
+    fi
+}
+
 # Enable GPU NAP and power collapse
 for f in /sys/class/kgsl/kgsl-3d0/force_no_nap; do
     echo 0 > "$f" 2>/dev/null
@@ -164,6 +201,10 @@ done
 for f in /sys/class/devfreq/*/governor; do
     echo "powersave" > "$f" 2>/dev/null
 done
+
+if [ -d /sys/class/kgsl/kgsl-3d0 ]; then
+    configure_gpu_wake_level /sys/class/kgsl/kgsl-3d0 || exit 1
+fi
 
 # --- Reduce systemd runtime journal size ---
 journalctl --vacuum-size=8M 2>/dev/null

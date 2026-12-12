@@ -1,0 +1,34 @@
+From: BolideOS <noreply@bolideos.org>
+Date: Fri, 11 Dec 2026 18:30:00 -0800
+Subject: [PATCH] soc: qcom: subsystem_restart: register subsystems as OFFLINE
+
+subsys_register() leaves track.state zeroed, and zero is SUBSYS_OFFLINING.
+A subsystem that has never been started therefore reports OFFLINING in
+/sys/bus/msm_subsys/devices/*/state, the same value a subsystem reports for
+the seconds while subsys_stop() is shutting it down. Userspace cannot tell
+an idle, never-started subsystem from one whose shutdown is stuck, so the
+Beluga lifecycle controller faulted the idle Wi-Fi and modem bundles with
+"state-not-offline:OFFLINING" even though nothing was running.
+
+It also let subsystem_restart_dev() pass its "SSR aborted: subsystem not
+online" guard for a subsystem that was never started.
+
+Register subsystems as OFFLINE. subsys_start() and subsys_stop() already
+drive every later transition, so OFFLINING is now only seen while a
+shutdown is in progress.
+
+Upstream-Status: Inappropriate [Qualcomm downstream subsystem_restart]
+---
+ drivers/soc/qcom/subsystem_restart.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/soc/qcom/subsystem_restart.c
++++ b/drivers/soc/qcom/subsystem_restart.c
+@@ -1741,6 +1741,7 @@
+ 	subsys->dev.bus = &subsys_bus_type;
+ 	subsys->dev.release = subsys_device_release;
+ 	subsys->notif_state = -1;
++	subsys->track.state = SUBSYS_OFFLINE;
+ 	subsys->desc->sysmon_pid = -1;
+ 	strlcpy(subsys->desc->fw_name, desc->name,
+ 			sizeof(subsys->desc->fw_name));

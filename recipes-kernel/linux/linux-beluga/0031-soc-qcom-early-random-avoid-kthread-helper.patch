@@ -1,0 +1,34 @@
+From: BolideOS <noreply@bolideos.org>
+Date: Fri, 11 Dec 2026 12:00:00 -0800
+Subject: [PATCH] soc: qcom: early_random: do not call the kthread-only
+ hwrng helper from setup_arch()
+
+init_random_pool() runs from setup_arch() on init_task, long before any
+kthread exists. The linux-stable 4.9.y random.c rewrite made
+add_hwgenerator_randomness() call kthread_should_stop() unconditionally.
+For init_task, vfork_done is NULL, so to_kthread() resolves to
+0 - offsetof(struct kthread, exited) = 0xffffffe4 and the load faults before
+any console, watchdog or pstore is registered. On Beluga the TrustZone PRNG
+call succeeds with zero bytes, so the helper is reached on every boot and the
+watch stays on the boot logo.
+
+Use add_bootloader_randomness() instead. It is __init, never touches kthread
+state, and credits the seed only when RANDOM_TRUST_BOOTLOADER is set, which
+matches the intent of seeding the pool from firmware at boot.
+
+Upstream-Status: Inappropriate [Qualcomm downstream early_random]
+---
+
+--- a/drivers/soc/qcom/early_random.c
++++ b/drivers/soc/qcom/early_random.c
+@@ -68,8 +68,8 @@
+ 						RANDOM_BUFFER_SIZE);
+ 		bytes_received = (bytes_received <= RANDOM_BUFFER_SIZE) ?
+ 					bytes_received : RANDOM_BUFFER_SIZE;
+-		add_hwgenerator_randomness(random_buffer, bytes_received,
+-					   bytes_received << 3);
++		/* Not a kthread: add_hwgenerator_randomness() would fault. */
++		add_bootloader_randomness(random_buffer, bytes_received);
+ 	}
+ }
+ 

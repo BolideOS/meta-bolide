@@ -1,0 +1,84 @@
+From 0000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Thu, 10 Dec 2026 12:00:00 -0800
+Subject: [PATCH] PM: suspend: add sync_min_interval_s to bound the pre-suspend
+ sys_sync() rate
+
+Every suspend calls sys_sync(). On Beluga that costs ~80 ms of a ~200 ms
+motion wake when the journal was dirtied, and bursts of wakes pay it again for
+each wake.
+
+Add a runtime parameter, /sys/module/suspend/parameters/sync_min_interval_s.
+The default 0 keeps the stock behaviour (sync on every suspend), so the patch
+changes nothing until userspace opts in. With N > 0 the sync is skipped while
+less than N seconds of real time (CLOCK_BOOTTIME, suspended time included)
+passed since the last one. Unlike CONFIG_SUSPEND_SKIP_SYNC the exposure is
+bounded: at most the writes of the last N seconds can be un-synced when the
+system sleeps, and the first suspend after N seconds always syncs.
+
+Upstream-Status: Inappropriate [BolideOS Beluga power policy]
+---
+
+diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
+index e11e991..02f444e 100644
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -26,6 +26,7 @@
+ #include <linux/suspend.h>
+ #include <linux/syscore_ops.h>
+ #include <linux/ftrace.h>
++#include <linux/ktime.h>
+ #include <linux/rtc.h>
+ #include <trace/events/power.h>
+ #include <linux/compiler.h>
+@@ -486,6 +487,37 @@ static void suspend_finish(void)
+ 	pm_restore_console();
+ }
+ 
++#ifndef CONFIG_SUSPEND_SKIP_SYNC
++/*
++ * Bound how often suspend pays for sys_sync(). 0 keeps the stock behaviour
++ * (sync on every suspend). With N > 0 a sync is skipped while less than N
++ * seconds of real time (suspended time included) passed since the last one,
++ * so at most the writes of the last N seconds can be un-synced when the
++ * system goes to sleep.
++ */
++static unsigned int sync_min_interval_s;
++module_param(sync_min_interval_s, uint, 0644);
++MODULE_PARM_DESC(sync_min_interval_s,
++		 "Minimum seconds between sys_sync() calls on suspend (0 = every suspend)");
++
++static void suspend_sync_filesystems(void)
++{
++	static u64 last_sync_ns;
++	u64 interval_ns = (u64)READ_ONCE(sync_min_interval_s) * NSEC_PER_SEC;
++
++	if (interval_ns && last_sync_ns &&
++	    ktime_get_boot_ns() - last_sync_ns < interval_ns)
++		return;
++
++	trace_suspend_resume(TPS("sync_filesystems"), 0, true);
++	pr_info("PM: Syncing filesystems ... ");
++	sys_sync();
++	pr_cont("done.\n");
++	trace_suspend_resume(TPS("sync_filesystems"), 0, false);
++	last_sync_ns = ktime_get_boot_ns();
++}
++#endif
++
+ /**
+  * enter_state - Do common work needed to enter system sleep state.
+  * @state: System sleep state to enter.
+@@ -516,11 +548,7 @@ static int enter_state(suspend_state_t state)
+ 		freeze_begin();
+ 
+ #ifndef CONFIG_SUSPEND_SKIP_SYNC
+-	trace_suspend_resume(TPS("sync_filesystems"), 0, true);
+-	pr_info("PM: Syncing filesystems ... ");
+-	sys_sync();
+-	pr_cont("done.\n");
+-	trace_suspend_resume(TPS("sync_filesystems"), 0, false);
++	suspend_sync_filesystems();
+ #endif
+ 
+ 	pr_debug("PM: Preparing system for sleep (%s)\n", pm_states[state]);

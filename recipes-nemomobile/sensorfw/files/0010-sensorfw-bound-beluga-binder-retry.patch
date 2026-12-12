@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Thu, 26 Nov 2026 14:15:00 -0800
+Subject: [PATCH] sensorfw: bound Beluga Binder reconnect wakeups
+
+The Beluga vendor sensor service can disappear while SensorFW remains
+resident. The HIDL discovery loop currently retries all three interface
+versions every second and blocks the daemon event loop between failures.
+Keep the same retry behavior for eventual recovery, but cap fault-state
+polling to one attempt every 30 seconds. Healthy service delivery does not
+take this path and no new timer, logging or sensor request is added.
+
+Upstream-Status: Pending [Beluga-only BolideOS recovery policy]
+
+---
+ core/hybrisadaptor.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/core/hybrisadaptor.cpp b/core/hybrisadaptor.cpp
+--- a/core/hybrisadaptor.cpp
++++ b/core/hybrisadaptor.cpp
+@@ -650,7 +650,8 @@ void HybrisManager::getSensorList()
+     if (status != GBINDER_STATUS_OK) {
+         sensordLogW() << "Unable to get sensor list: status " << status;
+         cleanup();
+-        sleep(1);
++        /* Fault-only backoff: do not turn a missing vendor HAL into a 1 Hz wake. */
++        sleep(30);
+         startConnect();
+         return;
+     }
+@@ -828,7 +829,8 @@ void HybrisManager::finishConnect()
+     }
+     // On failure cleanup and wait before reconnecting
+     cleanup();
+-    sleep(1);
++    /* Fault-only backoff: healthy Binder connections never enter this path. */
++    sleep(30);
+     startConnect();
+ }
+ #endif //USE_BINDER
+-- 
+2.49.0

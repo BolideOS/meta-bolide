@@ -41,12 +41,7 @@ EOF
 cat > "$BOLIDE_SYSTEMCTL_BIN" <<'EOF'
 #!/bin/sh
 case "$1:$2" in
-    is-active:mce.service)
-        exit 0
-        ;;
-    restart:mce.service)
-        echo restart-mce >> "$TEST_ROOT/events.log"
-        : > "$TEST_ROOT/mce.restarted"
+    is-active:bolide-powerd.service)
         exit 0
         ;;
 esac
@@ -73,19 +68,22 @@ case "$*" in
         printf '%s\n' "$count" > "$TEST_ROOT/compositor-ack.count"
         echo compositor-interface-ready >> "$TEST_ROOT/events.log"
         required=${TEST_COMPOSITOR_ACKS_REQUIRED:-1}
-        if [ "$count" -ge "$required" ] &&
-            { [ ! -f "$TEST_ROOT/mce.restarted" ] ||
-                [ "${TEST_COMPOSITOR_ACK_AFTER_RESTART:-1}" -eq 1 ]; }; then
+        if [ "$count" -ge "$required" ]; then
             echo 'string "<interface name=\"org.nemomobile.compositor\">'\
+                 '<interface name=\"org.bolideos.Compositor.Power1\">'\
                  '</interface>"'
             exit 0
         fi
         echo 'string "<node/>"'
         exit 1
         ;;
-    *com.nokia.mce.request.get_display_status*)
-        echo mce-ready >> "$TEST_ROOT/events.log"
-        exit 0
+    *org.bolideos.powerd.ProfileManager.GetDisplayState*)
+        if [ "${TEST_POWERD_READY:-1}" -eq 1 ]; then
+            echo powerd-ready >> "$TEST_ROOT/events.log"
+            echo 'string "{"state_status":"applied"}"'
+            exit 0
+        fi
+        exit 1
         ;;
     *)
         exit 1
@@ -96,21 +94,24 @@ EOF
 chmod +x "$BOLIDE_LOGGER_BIN" "$BOLIDE_SYSTEMCTL_BIN" "$BOLIDE_DBUS_SEND_BIN"
 export TEST_ROOT="$TMP"
 
-grep -q '^Wants=.*mce.service.*bolide-powerd.service' "$UNIT"
+grep -q '^Wants=.*bolide-powerd.service' "$UNIT"
 grep -q '^After=.*bolide-powerd.service.*bolide-user-lifecycle-init.service.*bolide-user-warm.service' \
     "$UNIT"
-grep -q '^Requires=.*bolide-user-lifecycle-init.service.*bolide-user-warm.service' \
+grep -q '^Wants=.*bolide-user-lifecycle-init.service.*bolide-user-warm.service' \
     "$UNIT"
-if grep -q '^Requires=.*mce.service' "$UNIT"; then
-    echo "suspend helper still Requires MCE" >&2
+if grep -Eq '^(Requires|Requisite|BindsTo|PartOf)=.*bolide-user-(lifecycle-init|warm)\.service' \
+    "$UNIT"; then
+    echo "suspend helper hard-depends on lifecycle/warm success" >&2
+    exit 1
+fi
+if grep -q 'mce.service' "$UNIT"; then
+    echo "suspend helper still depends on MCE" >&2
     exit 1
 fi
 
 cat > "$BOLIDE_SUSPEND_POLICY_FILE" <<'EOF'
-BOLIDE_MCE_RESTART_AFTER_COMPOSITOR_READY=1
 BOLIDE_COMPOSITOR_WAIT_SECONDS=1
-BOLIDE_MCE_LIVENESS_WAIT_SECONDS=2
-BOLIDE_MCE_WAKELOCK_SETTLE_SECONDS=0
+BOLIDE_NATIVE_OWNER_WAIT_SECONDS=2
 EOF
 
 run_helper()
@@ -124,11 +125,11 @@ run_helper "$TMP/ready-state"
 [ "$(cat "$TMP/ready-state/suspend.state")" = active ]
 [ "$(cat "$BOLIDE_AUTOSLEEP_FILE")" = mem ]
 compositor_line=$(grep -n '^compositor-ready$' "$TMP/events.log" | head -1 | cut -d: -f1)
-restart_line=$(grep -n '^restart-mce$' "$TMP/events.log" | head -1 | cut -d: -f1)
-[ "$compositor_line" -lt "$restart_line" ]
+powerd_line=$(grep -n '^powerd-ready$' "$TMP/events.log" | head -1 | cut -d: -f1)
+[ "$compositor_line" -lt "$powerd_line" ]
 grep -q '^compositor-interface-ready$' "$TMP/events.log"
 unset TEST_COMPOSITOR_ACKS_REQUIRED
-rm -f "$TMP/compositor-ack.count" "$TMP/mce.restarted"
+rm -f "$TMP/compositor-ack.count"
 
 rm -f "$BOLIDE_WAKE_LOCK_FILE"
 run_helper "$TMP/unobservable-state"
@@ -138,9 +139,8 @@ grep -q 'wake-lock-state-unobservable' "$TMP/unobservable-state/suspend.reason"
 
 : > "$TMP/events.log"
 printf 'mce_mux\n' > "$BOLIDE_WAKE_LOCK_FILE"
-run_helper "$TMP/lock-state"
-[ "$(cat "$TMP/lock-state/suspend.state")" = degraded ]
-grep -q 'mce-mux-retained-external-unlock-disabled' "$TMP/lock-state/suspend.reason"
+run_helper "$TMP/ignored-legacy-lock-state"
+[ "$(cat "$TMP/ignored-legacy-lock-state/suspend.state")" = active ]
 
 : > "$TMP/events.log"
  : > "$BOLIDE_AUTOSLEEP_FILE"
@@ -152,19 +152,19 @@ run_helper "$TMP/no-compositor-state"
     echo "autosleep enabled before compositor readiness" >&2
     exit 1
 }
-if grep -q '^restart-mce$' "$TMP/events.log"; then
-    echo "MCE restarted without compositor readiness" >&2
+if grep -q '^powerd-ready$' "$TMP/events.log"; then
+    echo "powerd checked without compositor readiness" >&2
     exit 1
 fi
 
 : > "$TMP/events.log"
-rm -f "$TMP/compositor-ack.count" "$TMP/mce.restarted"
+rm -f "$TMP/compositor-ack.count"
 export TEST_COMPOSITOR_READY=1
 export TEST_COMPOSITOR_ACKS_REQUIRED=1
-export TEST_COMPOSITOR_ACK_AFTER_RESTART=0
+export TEST_POWERD_READY=0
 : > "$BOLIDE_AUTOSLEEP_FILE"
 if BOLIDE_SUSPEND_STATE_DIR="$TMP/post-restart-ack-state" sh "$HELPER"; then
-    echo "compositor acknowledgement failure after MCE restart succeeded" >&2
+    echo "missing native powerd owner succeeded" >&2
     exit 1
 fi
 [ "$(cat "$TMP/post-restart-ack-state/suspend.state")" = faulted ]
@@ -172,8 +172,8 @@ fi
     echo "autosleep enabled before post-restart MCE liveness" >&2
     exit 1
 }
-grep -q 'mce-liveness-timeout' \
+grep -q 'native-powerd-compositor-timeout' \
     "$TMP/post-restart-ack-state/suspend.reason"
-unset TEST_COMPOSITOR_ACK_AFTER_RESTART
+unset TEST_POWERD_READY
 
 echo "suspend helper branch tests: ok"

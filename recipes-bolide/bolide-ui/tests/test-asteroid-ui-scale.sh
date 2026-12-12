@@ -21,9 +21,9 @@ command -v qmllint >/dev/null 2>&1 ||
     }
 
 mapfile -t EXPECTED_APPS < <(tail -n +2 "$COVERAGE" | cut -d'|' -f1)
-[[ ${#EXPECTED_APPS[@]} -eq 11 ]]
+[[ ${#EXPECTED_APPS[@]} -eq 9 ]]
 mapfile -t UNIQUE_APPS < <(printf '%s\n' "${EXPECTED_APPS[@]}" | sort -u)
-[[ ${#UNIQUE_APPS[@]} -eq 11 ]]
+[[ ${#UNIQUE_APPS[@]} -eq 9 ]]
 
 extract_source() {
     local name=$1
@@ -146,15 +146,6 @@ while IFS='|' read -r package revision coverage patch_file scope; do
     fi
 
     case "$package" in
-        asteroid-calculator)
-            grep -q 'rows: 4' "$source_dir/src/main.qml"
-            grep -q 'columns: 5' "$source_dir/src/main.qml"
-            grep -q 'function fittedPixelSize' "$source_dir/src/Display.qml"
-            grep -q 'var requested = UiScale.textPx(basePixelSize)' \
-                "$source_dir/src/Display.qml"
-            grep -q 'onTextSizeChanged: displayText.refitText()' "$source_dir/src/Display.qml"
-            grep -q 'displayMetrics.width > displayText.width' "$source_dir/src/Display.qml"
-            ;;
         asteroid-flashlight)
             ! grep -RqE 'pixelSize:' "$source_dir" --include='*.qml'
             grep -q 'width: flashOn ? Dims.w(100)' "$source_dir/src/main.qml"

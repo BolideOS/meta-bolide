@@ -1,0 +1,64 @@
+From 0000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Thu, 10 Dec 2026 12:00:00 -0800
+Subject: [PATCH] beluga: keep per-wake touch and GIC resume prints out of the
+ journal
+
+Every suspend/resume cycle printed four cyttsp5_pm_notifier dev_err() lines
+and up to three gic_show_resume_irq() pr_warn() lines. With
+MaxLevelStore=warning in journald they were stored on every wake and dirtied
+the persistent journal, which sys_sync() then flushes before the next
+suspend.
+
+Demote them to info level: they remain in the dmesg ring buffer but fall
+below journald's MaxLevelStore=warning. The resume-path anchors that
+.scratch/journal_walltime.py uses (pm_system_irq_wakeup and
+msm_pinctrl_resume, both warn level) are unchanged.
+
+Upstream-Status: Inappropriate [BolideOS Beluga power policy]
+---
+
+diff --git a/drivers/input/touchscreen/cyttsp5/cyttsp5_core.c b/drivers/input/touchscreen/cyttsp5/cyttsp5_core.c
+index 81e741b..2fd4345 100644
+--- a/drivers/input/touchscreen/cyttsp5/cyttsp5_core.c
++++ b/drivers/input/touchscreen/cyttsp5/cyttsp5_core.c
+@@ -5058,7 +5058,7 @@ static int cyttsp5_pm_notifier(struct notifier_block *nb,
+ {
+ 	struct cyttsp5_core_data *cd = container_of(nb,
+ 			struct cyttsp5_core_data, pm_notifier);
+-    dev_err(cd->dev, "cyttsp5_pm_notifier action=%ld\n", action);
++    dev_info(cd->dev, "cyttsp5_pm_notifier action=%ld\n", action);
+ /* WSW.BSP.Kernel, 2020-04-17 update wait_until_wake in pm notify*/
+ #ifndef CONFIG_OPPO
+ 	if (action == PM_SUSPEND_PREPARE) {
+@@ -5082,7 +5082,7 @@ static int cyttsp5_pm_notifier(struct notifier_block *nb,
+ 		cd->wait_until_wake = 1;
+ 		mutex_unlock(&cd->system_lock);
+ 		wake_up(&cd->wait_q);
+-		dev_err(cd->dev, "cyttsp5_pm_notifier cd->wait_until_wake=%d\n", cd->wait_until_wake);
++		dev_info(cd->dev, "cyttsp5_pm_notifier cd->wait_until_wake=%d\n", cd->wait_until_wake);
+ 		return NOTIFY_DONE;
+ 	case PM_HIBERNATION_PREPARE:
+ 	case PM_SUSPEND_PREPARE:
+@@ -5090,7 +5090,7 @@ static int cyttsp5_pm_notifier(struct notifier_block *nb,
+ 		cd->wait_until_wake = 0;
+ 		mutex_unlock(&cd->system_lock);
+ 		wake_up(&cd->wait_q);
+-		dev_err(cd->dev, "cyttsp5_pm_notifier cd->wait_until_wake=%d\n", cd->wait_until_wake);
++		dev_info(cd->dev, "cyttsp5_pm_notifier cd->wait_until_wake=%d\n", cd->wait_until_wake);
+ 	default:
+ 		return NOTIFY_DONE;
+ 	}
+diff --git a/drivers/irqchip/irq-gic.c b/drivers/irqchip/irq-gic.c
+index 679c33e..c7c9013 100644
+--- a/drivers/irqchip/irq-gic.c
++++ b/drivers/irqchip/irq-gic.c
+@@ -1273,7 +1273,7 @@ static void gic_show_resume_irq(struct gic_chip_data *gic)
+ 		else if (desc->action && desc->action->name)
+ 			name = desc->action->name;
+ 
+-		pr_warn("%s: %d triggered %s\n", __func__, i, name);
++		pr_info("%s: %d triggered %s\n", __func__, i, name);
+ 	}
+ }
+ 

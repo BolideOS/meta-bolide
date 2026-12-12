@@ -17,6 +17,7 @@ SRC_URI = " \
     file://suspend-helper.service \
     file://suspend-policy.conf \
     file://powerd-deps.conf \
+    file://rollback-native-mce.sh \
     file://wlan-deps.conf \
     file://connman-deps.conf \
     file://wpa-supplicant-deps.conf \
@@ -47,6 +48,8 @@ do_install() {
     install -m 0755 ${UNPACKDIR}/bolide-subsystemctl.sh ${D}${libexecdir}/bolide-subsystemctl
     install -m 0755 ${UNPACKDIR}/bolide-android-oneshot.sh ${D}${libexecdir}/bolide-android-oneshot
     install -m 0755 ${UNPACKDIR}/suspend-helper.sh ${D}${libexecdir}/bolide-suspend-helper
+    install -m 0755 ${UNPACKDIR}/rollback-native-mce.sh \
+        ${D}${libexecdir}/bolide-rollback-native-mce
 
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${UNPACKDIR}/bolide-power-optimize.service ${D}${systemd_system_unitdir}/
@@ -137,6 +140,7 @@ FILES:${PN} = " \
     ${libexecdir}/bolide-subsystemctl \
     ${libexecdir}/bolide-android-oneshot \
     ${libexecdir}/bolide-suspend-helper \
+    ${libexecdir}/bolide-rollback-native-mce \
     ${systemd_system_unitdir}/bolide-power-optimize.service \
     ${systemd_system_unitdir}/bolide-hardware@.service \
     ${systemd_system_unitdir}/bolide-subsystem@.service \

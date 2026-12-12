@@ -1,0 +1,42 @@
+From: BolideOS <noreply@bolideos.org>
+Date: Fri, 11 Dec 2026 18:00:00 -0800
+Subject: [PATCH] dts: beluga: do not let the WCNSS IPC router hold the PIL
+
+The IPC router SMD transport for the wcnss edge calls subsystem_get("wcnss")
+from its platform probe unless the node has qcom,disable-pil-loading. The
+probe runs when the remote creates the IPCRTR channel, which is after the
+wcnss driver has already booted the subsystem, so the transport holds a
+second reference. It only drops that reference when the channel closes, and
+the channel only closes when the subsystem shuts down.
+
+As a result, writing 0 to /sys/kernel/boot_wcnss/boot releases the wcnss
+driver reference but subsystem_put() never reaches zero: the subsystem stays
+ONLINE with its Pronto and Iris rails powered after Wi-Fi is turned off. The
+modem transport already sets this property for the same reason.
+
+Set it for the wcnss transport on Beluga so the wcnss driver is the only
+holder.
+
+Upstream-Status: Inappropriate [BolideOS Beluga power policy]
+---
+ arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi
++++ b/arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi
+@@ -894,3 +894,15 @@
+ &usb_otg {
+ 	qcom,hsusb-otg-lpm-on-dev-suspend;
+ };
++
++/*
++ * The wcnss driver owns the WCNSS PIL reference. Without this property the
++ * IPC router transport takes a second reference when the IPCRTR channel
++ * appears and never drops it while the subsystem runs, so releasing the
++ * driver reference leaves the subsystem ONLINE with its rails powered.
++ */
++&soc {
++	qcom,ipc_router_wcnss_xprt {
++		qcom,disable-pil-loading;
++	};
++};

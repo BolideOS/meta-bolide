@@ -25,12 +25,20 @@ TOUCH_EASY_WAKE_FILE=${BOLIDE_TOUCH_EASY_WAKE_FILE:-}
 TOUCH_SYSFS_TEST_ROOT=${BOLIDE_TOUCH_SYSFS_TEST_ROOT:-}
 TOUCH_READ_BIN=${BOLIDE_TOUCH_READ_BIN:-cat}
 TOUCH_WRITE_BIN=${BOLIDE_TOUCH_WRITE_BIN:-}
-TOUCH_DISPLAY_SETTLE_SECONDS=${BOLIDE_TOUCH_DISPLAY_SETTLE_SECONDS:-1}
+TOUCH_DISPLAY_SETTLE_SECONDS=${BOLIDE_TOUCH_DISPLAY_SETTLE_SECONDS:-0.1}
+TOUCH_STOP_RETRY_ATTEMPTS=${BOLIDE_TOUCH_STOP_RETRY_ATTEMPTS:-12}
+TOUCH_STOP_RETRY_DELAY_SECONDS=${BOLIDE_TOUCH_STOP_RETRY_DELAY_SECONDS:-0.1}
 DBUS_SEND_BIN=${BOLIDE_DBUS_SEND_BIN:-dbus-send}
 ANDROID_RESULT_DIR=/run/bolide/android
 SYSTEMD_STOP_WAIT_SECONDS=${BOLIDE_SYSTEMD_STOP_WAIT_SECONDS:-30}
+SYSTEMD_START_WAIT_SECONDS=${BOLIDE_SYSTEMD_START_WAIT_SECONDS:-30}
 ANDROID_ONESHOT_WAIT_SECONDS=${BOLIDE_ANDROID_ONESHOT_WAIT_SECONDS:-30}
 PIL_SETTLE_WAIT_SECONDS=${BOLIDE_PIL_SETTLE_WAIT_SECONDS:-30}
+# Pronto opens its Bluetooth SMD channels only after the host NV download,
+# about 4 s after the PIL boot; the HAL gives up on them after 2 s.
+WCNSS_BT_SETTLE_SECONDS=${BOLIDE_WCNSS_BT_SETTLE_SECONDS:-8}
+UPTIME_FILE=${BOLIDE_UPTIME_FILE:-/proc/uptime}
+WCNSS_HOLD_UPTIME_FILE="$STATE_DIR/wcnss-hold.uptime"
 WCNSS_PIL_RELEASE_MARKER="$STATE_DIR/hardware-wifi.pil-released"
 ADSP_PIL_RELEASE_MARKER="$STATE_DIR/hardware-audio.pil-released"
 
@@ -44,6 +52,9 @@ BOLIDE_BT_HAL_SERVICE=${BOLIDE_BT_HAL_SERVICE:-vendor.bluetooth-1-0}
 BOLIDE_GNSS_HAL_SERVICE=${BOLIDE_GNSS_HAL_SERVICE:-gnss_service_becurx}
 BOLIDE_SENSOR_DAEMON_SERVICE=${BOLIDE_SENSOR_DAEMON_SERVICE:-deamonserver}
 BOLIDE_SENSOR_HAL_SERVICE=${BOLIDE_SENSOR_HAL_SERVICE:-vendor.sensors-hal-1-0}
+SENSOR_DATA_DEVICE=${BOLIDE_SENSOR_DATA_DEVICE:-/dev/snshub_data}
+SENSOR_BATCH_DEVICE=${BOLIDE_SENSOR_BATCH_DEVICE:-/dev/sns_batch}
+SENSOR_CONTROL_DEVICE=${BOLIDE_SENSOR_CONTROL_DEVICE:-/dev/std_sns}
 BOLIDE_RMT_STORAGE_SERVICE=${BOLIDE_RMT_STORAGE_SERVICE:-rmt_storage}
 BOLIDE_GNSS_PROVIDER_REQUIRED=${BOLIDE_GNSS_PROVIDER_REQUIRED:-0}
 ANDROID_RESULT_DIR=${BOLIDE_ANDROID_RESULT_DIR:-$ANDROID_RESULT_DIR}
@@ -55,30 +66,31 @@ PIL_COLLAPSE_ROOT=${BOLIDE_PIL_COLLAPSE_ROOT:-/sys}
 WCNSS_CONTROL=${BOLIDE_WCNSS_CONTROL:-$WCNSS_CONTROL}
 WCNSS_PIL_CONTROL=${BOLIDE_WCNSS_PIL_CONTROL:-$WCNSS_PIL_CONTROL}
 WCNSS_PIL_READ_BIN=${BOLIDE_WCNSS_PIL_READ_BIN:-$WCNSS_PIL_READ_BIN}
+WCNSS_BT_SETTLE_SECONDS=${BOLIDE_WCNSS_BT_SETTLE_SECONDS:-$WCNSS_BT_SETTLE_SECONDS}
+UPTIME_FILE=${BOLIDE_UPTIME_FILE:-$UPTIME_FILE}
 ADSP_BOOT_CONTROL=${BOLIDE_ADSP_BOOT_CONTROL:-$ADSP_BOOT_CONTROL}
 TOUCH_EASY_WAKE_FILE=${BOLIDE_TOUCH_EASY_WAKE_FILE:-$TOUCH_EASY_WAKE_FILE}
 TOUCH_SYSFS_TEST_ROOT=${BOLIDE_TOUCH_SYSFS_TEST_ROOT:-$TOUCH_SYSFS_TEST_ROOT}
 TOUCH_READ_BIN=${BOLIDE_TOUCH_READ_BIN:-$TOUCH_READ_BIN}
 TOUCH_WRITE_BIN=${BOLIDE_TOUCH_WRITE_BIN:-$TOUCH_WRITE_BIN}
 TOUCH_DISPLAY_SETTLE_SECONDS=${BOLIDE_TOUCH_DISPLAY_SETTLE_SECONDS:-$TOUCH_DISPLAY_SETTLE_SECONDS}
+TOUCH_STOP_RETRY_ATTEMPTS=${BOLIDE_TOUCH_STOP_RETRY_ATTEMPTS:-$TOUCH_STOP_RETRY_ATTEMPTS}
+TOUCH_STOP_RETRY_DELAY_SECONDS=${BOLIDE_TOUCH_STOP_RETRY_DELAY_SECONDS:-$TOUCH_STOP_RETRY_DELAY_SECONDS}
 WCNSS_PIL_COLLAPSE_FILES=${BOLIDE_WCNSS_PIL_COLLAPSE_FILES:-}
 ADSP_PIL_COLLAPSE_FILES=${BOLIDE_ADSP_PIL_COLLAPSE_FILES:-}
 MODEM_PIL_COLLAPSE_FILES=${BOLIDE_MODEM_PIL_COLLAPSE_FILES:-}
 WCNSS_PIL_RELEASE_CONTROL_OK=0
 ADSP_PIL_RELEASE_CONTROL_OK=0
 
+# The stock init.rc list also names audio_bg_glink (not built for Beluga) and
+# audio_hdmi (needs CONFIG_MSM_EXT_DISPLAY, which the watch does not have).
+# Neither can load, and a failing `modprobe -a` made audio start impossible.
 AUDIO_MODULES="\
-audio_apr audio_wglink audio_bg_glink audio_q6_notifier audio_adsp_loader \
+audio_apr audio_wglink audio_q6_notifier audio_adsp_loader \
 audio_q6 audio_usf audio_pinctrl_wcd audio_swr audio_wcd_core \
-audio_swr_ctrl audio_platform audio_hdmi audio_stub audio_digital_cdc \
+audio_swr_ctrl audio_platform audio_stub audio_digital_cdc \
 audio_wcd9xxx audio_mbhc audio_wcd_cpe audio_machine_msm8909 \
 audio_machine_msm8909_bg audio_tfa98xx"
-AUDIO_MODULES_STOP="\
-audio_tfa98xx audio_machine_msm8909_bg audio_machine_msm8909 audio_wcd_cpe \
-audio_mbhc audio_wcd9xxx audio_digital_cdc audio_stub audio_hdmi \
-audio_platform audio_swr_ctrl audio_wcd_core audio_swr audio_pinctrl_wcd \
-audio_usf audio_q6 audio_adsp_loader audio_bg_glink audio_wglink audio_apr \
-audio_q6_notifier"
 
 mkdir -p "$STATE_DIR"
 
@@ -91,12 +103,28 @@ log_event()
     "$LOGGER_BIN" -t bolide-subsystem "$level subsystem=$subsystem event=$event reason=$reason"
 }
 
+state_unchanged()
+{
+    local state_file="$STATE_DIR/$1.state"
+    local reason_file="$STATE_DIR/$1.reason"
+    local current_value current_reason
+
+    [ -f "$state_file" ] && [ -f "$reason_file" ] || return 1
+    IFS= read -r current_value < "$state_file" || return 1
+    IFS= read -r current_reason < "$reason_file" || return 1
+    [ "$current_value" = "$2" ] && [ "$current_reason" = "$3" ]
+}
+
 write_state()
 {
     local subsystem=$1
     local value=$2
     local reason=${3:-}
     local tmp="$STATE_DIR/.${subsystem}.$$"
+
+    # status polls re-assert the same state; skip the rewrite and the
+    # logger/mv forks when nothing changed.
+    state_unchanged "$subsystem" "$value" "$reason" && return 0
 
     printf '%s\n' "$value" > "$tmp.state"
     printf '%s\n' "$reason" > "$tmp.reason"
@@ -263,6 +291,26 @@ sensor_stack_stopped()
     done
 }
 
+sensor_device_permissions_ready()
+{
+    [ -e "$SENSOR_DATA_DEVICE" ] &&
+        [ "$(stat -c %a "$SENSOR_DATA_DEVICE" 2>/dev/null || printf missing)" = 664 ] &&
+        [ -e "$SENSOR_BATCH_DEVICE" ] &&
+        [ "$(stat -c %a "$SENSOR_BATCH_DEVICE" 2>/dev/null || printf missing)" = 664 ] &&
+        [ -e "$SENSOR_CONTROL_DEVICE" ] &&
+        [ "$(stat -c %a "$SENSOR_CONTROL_DEVICE" 2>/dev/null || printf missing)" = 777 ]
+}
+
+prepare_sensor_device_permissions()
+{
+    [ -e "$SENSOR_DATA_DEVICE" ] &&
+        [ -e "$SENSOR_BATCH_DEVICE" ] &&
+        [ -e "$SENSOR_CONTROL_DEVICE" ] || return 1
+    chmod 0664 "$SENSOR_DATA_DEVICE" "$SENSOR_BATCH_DEVICE" &&
+        chmod 0777 "$SENSOR_CONTROL_DEVICE" &&
+        sensor_device_permissions_ready
+}
+
 module_loaded()
 {
     local module=$1
@@ -351,48 +399,65 @@ resolve_touch_easy_wake_file()
 touch_display_on()
 {
     "$DBUS_SEND_BIN" --system --print-reply --reply-timeout=3000 \
-        --dest=com.nokia.mce \
-        /com/nokia/mce/request \
-        com.nokia.mce.request.get_display_status 2>/dev/null |
-        grep -q 'string "on"'
+        --dest=org.bolideos.powerd \
+        /org/bolideos/powerd \
+        org.bolideos.powerd.ProfileManager.GetDisplayState 2>/dev/null |
+        grep -q '"display_on":true'
 }
 
 touch_wait_display_on()
 {
-    touch_display_on || return 1
-    sleep "$TOUCH_DISPLAY_SETTLE_SECONDS"
-    touch_display_on
+    local attempt=0
+    while [ "$attempt" -lt "$TOUCH_STOP_RETRY_ATTEMPTS" ]; do
+        if touch_display_on; then
+            sleep "$TOUCH_DISPLAY_SETTLE_SECONDS"
+            touch_display_on && return 0
+        fi
+        attempt=$((attempt + 1))
+        sleep "$TOUCH_STOP_RETRY_DELAY_SECONDS"
+    done
+    return 1
 }
 
 touch_prepare_write()
 {
+    local settle_on=$1
     local sleep_status
 
+    if [ "$settle_on" -eq 0 ]; then
+        return 0
+    fi
     touch_wait_display_on || {
         TOUCH_FAULT_REASON=touch-display-must-be-on
         return 1
     }
-    sleep_status=$("$TOUCH_READ_BIN" "$TOUCH_SLEEP_STATUS" 2>/dev/null) || {
-        TOUCH_FAULT_REASON=touch-sleep-status-read-failed
-        return 1
-    }
-    case "$sleep_status" in
-        on) ;;
-        off)
-            TOUCH_FAULT_REASON=touch-device-still-asleep-after-display-on
+    local attempt=0
+    while [ "$attempt" -lt "$TOUCH_STOP_RETRY_ATTEMPTS" ]; do
+        sleep_status=$("$TOUCH_READ_BIN" \
+            "$TOUCH_SLEEP_STATUS" 2>/dev/null) || {
+            TOUCH_FAULT_REASON=touch-sleep-status-read-failed
             return 1
-            ;;
-        *)
-            TOUCH_FAULT_REASON=touch-sleep-status-invalid
-            return 1
-            ;;
-    esac
+        }
+        case "$sleep_status" in
+            on) return 0 ;;
+            off) ;;
+            *)
+                TOUCH_FAULT_REASON=touch-sleep-status-invalid
+                return 1
+                ;;
+        esac
+        attempt=$((attempt + 1))
+        sleep "$TOUCH_STOP_RETRY_DELAY_SECONDS"
+    done
+    TOUCH_FAULT_REASON=touch-device-still-asleep-after-display-on
+    return 1
 }
 
 touch_easy_wake_set()
 {
     local wanted=$1
     local actual
+    local attempt
 
     if ! resolve_touch_easy_wake_file; then
         return 1
@@ -401,12 +466,40 @@ touch_easy_wake_set()
         TOUCH_FAULT_REASON=touch-easy-wake-gesture-not-one
         return 1
     fi
-    if [ "$wanted" = 0 ] &&
-        [ "$("$TOUCH_READ_BIN" "$TOUCH_EASY_WAKE_RESOLVED" \
-            2>/dev/null)" = 0 ]; then
-        return 0
+    if [ "$wanted" = 0 ]; then
+        attempt=0
+        while [ "$attempt" -lt "$TOUCH_STOP_RETRY_ATTEMPTS" ]; do
+            actual=$("$TOUCH_READ_BIN" \
+                "$TOUCH_EASY_WAKE_RESOLVED" 2>/dev/null) || actual=
+            if [ "$actual" = 0 ]; then
+                return 0
+            fi
+            if [ -r "$TOUCH_EASY_WAKE_RESOLVED" ] &&
+                [ -w "$TOUCH_EASY_WAKE_RESOLVED" ]; then
+                if [ -n "$TOUCH_WRITE_BIN" ]; then
+                    "$TOUCH_WRITE_BIN" "$TOUCH_EASY_WAKE_RESOLVED" 0 \
+                        >/dev/null 2>&1
+                else
+                    printf '0\n' > "$TOUCH_EASY_WAKE_RESOLVED" \
+                        2>/dev/null
+                fi
+                actual=$("$TOUCH_READ_BIN" \
+                    "$TOUCH_EASY_WAKE_RESOLVED" 2>/dev/null) || actual=
+                if [ "$actual" = 0 ]; then
+                    return 0
+                fi
+            fi
+            attempt=$((attempt + 1))
+            sleep "$TOUCH_STOP_RETRY_DELAY_SECONDS"
+        done
+        if [ -n "$actual" ]; then
+            TOUCH_FAULT_REASON=touch-readback-mismatch
+        else
+            TOUCH_FAULT_REASON=touch-write-retryable-fault
+        fi
+        return 1
     fi
-    if ! touch_prepare_write; then
+    if ! touch_prepare_write 1; then
         return 1
     fi
     if [ ! -r "$TOUCH_EASY_WAKE_RESOLVED" ] ||
@@ -515,25 +608,117 @@ wait_subsystem_state()
     return 1
 }
 
+uptime_seconds()
+{
+    local up
+    read -r up _ < "$UPTIME_FILE" || return 1
+    printf '%s\n' "${up%%.*}"
+}
+
+# Wi-Fi and Bluetooth share one wcnss PIL control reference. Record when a
+# fresh hold started so Bluetooth can wait out the NV download.
+wcnss_pil_hold()
+{
+    local current
+    [ -w "$WCNSS_PIL_CONTROL" ] || return 2
+    current=$("$WCNSS_PIL_READ_BIN" "$WCNSS_PIL_CONTROL" 2>/dev/null ||
+        printf unknown)
+    printf '1\n' > "$WCNSS_PIL_CONTROL" || return 1
+    if [ "$current" != 1 ]; then
+        uptime_seconds > "$WCNSS_HOLD_UPTIME_FILE" 2>/dev/null ||
+            rm -f "$WCNSS_HOLD_UPTIME_FILE"
+    fi
+}
+
+wcnss_wait_nv_download()
+{
+    local hold now
+    [ -r "$WCNSS_HOLD_UPTIME_FILE" ] || return 0
+    hold=$(cat "$WCNSS_HOLD_UPTIME_FILE" 2>/dev/null) || return 0
+    case "$hold" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    while now=$(uptime_seconds) &&
+        [ $((now - hold)) -lt "$WCNSS_BT_SETTLE_SECONDS" ]; do
+        sleep 1
+    done
+}
+
+wcnss_pil_release()
+{
+    local subsystem=$1
+    local consumer_seen=$2
+    rm -f "$WCNSS_HOLD_UPTIME_FILE"
+    if [ -w "$WCNSS_PIL_CONTROL" ]; then
+        printf '0\n' > "$WCNSS_PIL_CONTROL" || return 1
+        if : > "$WCNSS_PIL_RELEASE_MARKER"; then
+            WCNSS_PIL_RELEASE_CONTROL_OK=1
+        else
+            log_event err "$subsystem" wcnss-pil-release-marker-failed \
+                "$WCNSS_PIL_RELEASE_MARKER"
+            return 1
+        fi
+    elif [ -r "$WCNSS_PIL_RELEASE_MARKER" ]; then
+        :
+    elif [ "$consumer_seen" -eq 0 ]; then
+        if ! printf 'never-started\n' > "$WCNSS_PIL_RELEASE_MARKER"; then
+            log_event err "$subsystem" wcnss-never-started-marker-failed \
+                "$WCNSS_PIL_RELEASE_MARKER"
+            return 1
+        fi
+        WCNSS_PIL_RELEASE_CONTROL_OK=1
+    else
+        log_event err "$subsystem" wcnss-pil-control-missing \
+            "$WCNSS_PIL_CONTROL"
+        return 1
+    fi
+}
+
+bluetooth_start_rollback()
+{
+    android_stop "$BOLIDE_BT_HAL_SERVICE" || true
+    module_loaded wlan || wcnss_pil_release bluetooth 1 || true
+}
+
 audio_hardware_live()
 {
     local module
     for module in $AUDIO_MODULES; do
         module_loaded "$module" || return 1
     done
-    [ -w "$ADSP_BOOT_CONTROL" ] &&
+    # require-hardware runs this as the session user (pulseaudio ExecCondition),
+    # and the boot control is root-only, so test existence rather than write access.
+    [ -e "$ADSP_BOOT_CONTROL" ] &&
+        android_service_running "$BOLIDE_RMT_STORAGE_SERVICE" &&
         [ "$(subsystem_state modem 2>/dev/null || printf unavailable)" = ONLINE ]
 }
 
-audio_hardware_present()
+# The ADSP shares the modem Q6. Its firmware waits for rmt_storage to serve the
+# modem EFS before it opens the APR channel, so booting it without rmt_storage
+# leaves the sound card probe deferred forever (apr_tal open timeout).
+# rmt_storage must stay up while the Q6 runs: its loss is a modem crash and the
+# subsystem restart level is SYSTEM. It is only stopped once modem is OFFLINE
+# and no modem bundle wants it.
+audio_rmt_storage_release()
 {
-    local module
-    for module in $AUDIO_MODULES; do
-        if module_loaded "$module"; then
-            return 0
-        fi
-    done
-    return 1
+    [ "$(cat "$STATE_DIR/hardware-modem.state" 2>/dev/null || true)" = active ] &&
+        return 0
+    wait_subsystem_state modem OFFLINE || return 1
+    android_stop "$BOLIDE_RMT_STORAGE_SERVICE"
+}
+
+# True while the ADSP loader's boot reference may still hold the modem PIL: the
+# loader is resident, no boot=0 release has been recorded since the last start,
+# and the modem is not OFFLINE. Stopping rmt_storage under it crashes the modem
+# and restarts the whole system (restart_level=SYSTEM).
+audio_pil_held()
+{
+    local state
+
+    module_loaded audio_adsp_loader || return 1
+    [ -r "$ADSP_PIL_RELEASE_MARKER" ] && return 1
+    state=$(subsystem_state modem 2>/dev/null) || return 1
+    [ "$state" != OFFLINE ]
 }
 
 audio_module_load_safe()
@@ -581,7 +766,8 @@ hardware_live()
             ;;
         sensors)
             android_service_running "$BOLIDE_SENSOR_DAEMON_SERVICE" &&
-                android_service_running "$BOLIDE_SENSOR_HAL_SERVICE"
+                android_service_running "$BOLIDE_SENSOR_HAL_SERVICE" &&
+                sensor_device_permissions_ready
             ;;
         touch)
             touch_easy_wake_live
@@ -646,6 +832,18 @@ system_start()
     local unit=$1
     "$SYSTEMCTL_BIN" start "$unit" || return 1
     "$SYSTEMCTL_BIN" is-active --quiet "$unit"
+}
+
+# The consumer units are StopWhenUnneeded. Starting one alone leaves it without
+# a dependent, so systemd stops it again at once. Start the whole chain in one
+# transaction so the lower unit is pulled in by the higher one.
+system_start_chain()
+{
+    local unit
+    "$SYSTEMCTL_BIN" start "$@" || return 1
+    for unit do
+        "$SYSTEMCTL_BIN" is-active --quiet "$unit" || return 1
+    done
 }
 
 system_stop()
@@ -726,8 +924,29 @@ user_systemctl()
 user_start()
 {
     local unit=$1
-    user_systemctl start "$unit" &&
-        user_systemctl is-active --quiet "$unit"
+    local remaining=$SYSTEMD_START_WAIT_SECONDS
+    local state
+
+    # A consumer that crashed on its last stop stays failed, and the poll below
+    # would read that stale state as a failed start.
+    "$BUSCTL_BIN" --address="$USER_SERVICE_ENV" --user call \
+        org.freedesktop.systemd1 \
+        /org/freedesktop/systemd1 \
+        org.freedesktop.systemd1.Manager \
+        ResetFailedUnit s "$unit" >/dev/null 2>&1 || :
+    user_systemctl start "$unit" || return 1
+    # StartUnit only queues the job, so a Type=notify unit such as pulseaudio is
+    # still activating when it returns. Rolling back then kills it mid-start.
+    while :; do
+        state=$(user_unit_state "$unit" 2>/dev/null) || state=
+        case "$state" in
+            active) return 0 ;;
+            failed) return 1 ;;
+        esac
+        [ "$remaining" -gt 0 ] || return 1
+        sleep 1
+        remaining=$((remaining - 1))
+    done
 }
 
 user_stop()
@@ -739,12 +958,19 @@ user_stop()
 audio_modules_load()
 {
     audio_module_load_safe || return 1
+    if ! android_start "$BOLIDE_RMT_STORAGE_SERVICE"; then
+        log_event err audio rmt-storage-start-failed
+        return 1
+    fi
     "$MODPROBE_BIN" -a $AUDIO_MODULES || return 1
     if [ ! -w "$ADSP_BOOT_CONTROL" ]; then
         log_event err audio adsp-control-missing /sys/kernel/boot_adsp/boot
         return 1
     fi
-    printf '1\n' > "$ADSP_BOOT_CONTROL"
+    printf '1\n' > "$ADSP_BOOT_CONTROL" || return 1
+    # The write only queues the PIL boot; the modem is ONLINE about a second
+    # later and the sound card registers after that.
+    wait_subsystem_state modem ONLINE
 }
 
 collapse_evidence_ready()
@@ -755,7 +981,7 @@ collapse_evidence_ready()
     local value
 
     case "$subsystem" in
-        wifi) files=$WCNSS_PIL_COLLAPSE_FILES ;;
+        wifi|bluetooth) files=$WCNSS_PIL_COLLAPSE_FILES ;;
         audio) files=$ADSP_PIL_COLLAPSE_FILES ;;
         modem) files=$MODEM_PIL_COLLAPSE_FILES ;;
         *)
@@ -802,10 +1028,25 @@ pil_release_verified()
     local pil_name
 
     case "$subsystem" in
-        wifi)
-            if module_loaded wlan; then
-                PIL_RELEASE_REASON=wlan-module-retained
-                return 1
+        wifi|bluetooth)
+            if [ "$subsystem" = wifi ]; then
+                if module_loaded wlan; then
+                    PIL_RELEASE_REASON=wlan-module-retained
+                    return 1
+                fi
+                if android_service_running "$BOLIDE_BT_HAL_SERVICE"; then
+                    PIL_RELEASE_REASON=wifi-wcnss-held-by-bluetooth
+                    return 0
+                fi
+            else
+                if android_service_running "$BOLIDE_BT_HAL_SERVICE"; then
+                    PIL_RELEASE_REASON=bluetooth-hal-retained
+                    return 1
+                fi
+                if module_loaded wlan; then
+                    PIL_RELEASE_REASON=bluetooth-wcnss-held-by-wifi
+                    return 0
+                fi
             fi
             [ "$WCNSS_PIL_RELEASE_CONTROL_OK" -eq 1 ] ||
                 [ -r "$WCNSS_PIL_RELEASE_MARKER" ] || {
@@ -822,12 +1063,6 @@ pil_release_verified()
             pil_name=wcnss
             ;;
         audio)
-            for module in $AUDIO_MODULES; do
-                if module_loaded "$module"; then
-                    PIL_RELEASE_REASON=audio-module-retained
-                    return 1
-                fi
-            done
             [ "$ADSP_PIL_RELEASE_CONTROL_OK" -eq 1 ] ||
                 [ -r "$ADSP_PIL_RELEASE_MARKER" ] || {
                 PIL_RELEASE_REASON=adsp-pil-release-unconfirmed
@@ -862,15 +1097,20 @@ pil_release_verified()
     PIL_RELEASE_REASON="$pil_name-pil-offline-collapse-verified"
 }
 
+# Audio stop releases the ADSP PIL and leaves the modules resident. Unloading
+# them is not safe on Beluga: audio_swr leaves its soundwire bus registered
+# without a release() and rmmod of audio_stub hangs in driver_detach (D state),
+# which wedges the stop. Writing boot=0 drops the modem PIL reference cleanly
+# and rmt_storage flushes the EFS back before the modem goes OFFLINE.
 audio_modules_unload()
 {
     local failed=0
     local module
     local modules_seen=0
-    for module in $AUDIO_MODULES_STOP; do
-        if [ -d "$SYS_MODULE_ROOT/$module" ]; then
+    for module in $AUDIO_MODULES; do
+        if module_loaded "$module"; then
             modules_seen=1
-            "$RMMOD_BIN" "$module" || failed=1
+            break
         fi
     done
     if [ -w "$ADSP_BOOT_CONTROL" ]; then
@@ -931,7 +1171,7 @@ hardware_start()
                 fail_state "$state_name" wcnss-pil-control-missing
                 return 1
             fi
-            if ! printf '1\n' > "$WCNSS_PIL_CONTROL"; then
+            if ! wcnss_pil_hold; then
                 fail_state "$state_name" wcnss-pil-start-failed
                 return 1
             fi
@@ -946,15 +1186,33 @@ hardware_start()
             active_reason=wcnss-online-wlan-module-loaded
             ;;
         bluetooth)
+            rm -f "$WCNSS_PIL_RELEASE_MARKER"
+            if [ ! -w "$WCNSS_PIL_CONTROL" ]; then
+                fail_state "$state_name" wcnss-pil-control-missing
+                return 1
+            fi
+            if ! wcnss_pil_hold; then
+                fail_state "$state_name" wcnss-pil-start-failed
+                return 1
+            fi
+            if ! wait_subsystem_state wcnss ONLINE; then
+                bluetooth_start_rollback
+                fail_state "$state_name" wcnss-pil-start-timeout
+                return 1
+            fi
+            wcnss_wait_nv_download
             if ! android_start_once "$BOLIDE_BT_CONFIG_SERVICE"; then
+                bluetooth_start_rollback
                 fail_state "$state_name" bt-address-config-failed
                 return 1
             fi
             if ! android_start_once "$BOLIDE_BT_SETUP_SERVICE"; then
+                bluetooth_start_rollback
                 fail_state "$state_name" bt-vendor-setup-failed
                 return 1
             fi
             if ! android_start "$BOLIDE_BT_HAL_SERVICE"; then
+                bluetooth_start_rollback
                 fail_state "$state_name" bt-hal-start-failed
                 return 1
             fi
@@ -964,6 +1222,7 @@ hardware_start()
             rm -f "$ADSP_PIL_RELEASE_MARKER"
             if ! audio_modules_load; then
                 audio_modules_unload || true
+                audio_rmt_storage_release || true
                 fail_state "$state_name" audio-hardware-start-failed
                 return 1
             fi
@@ -986,6 +1245,11 @@ hardware_start()
         sensors)
             if ! android_start "$BOLIDE_SENSOR_DAEMON_SERVICE"; then
                 fail_state "$state_name" sensor-daemon-start-failed
+                return 1
+            fi
+            if ! prepare_sensor_device_permissions; then
+                android_stop "$BOLIDE_SENSOR_DAEMON_SERVICE" || true
+                fail_state "$state_name" sensor-device-permissions-failed
                 return 1
             fi
             if ! android_start "$BOLIDE_SENSOR_HAL_SERVICE"; then
@@ -1035,47 +1299,27 @@ hardware_stop()
                 wlan_seen=1
                 "$RMMOD_BIN" wlan || result=1
             fi
-            if ! module_loaded wlan; then
-                if [ -w "$WCNSS_PIL_CONTROL" ]; then
-                    if printf '0\n' > "$WCNSS_PIL_CONTROL"; then
-                        if : > "$WCNSS_PIL_RELEASE_MARKER"; then
-                            WCNSS_PIL_RELEASE_CONTROL_OK=1
-                        else
-                            result=1
-                            log_event err wifi wcnss-pil-release-marker-failed \
-                                "$WCNSS_PIL_RELEASE_MARKER"
-                        fi
-                    else
-                        result=1
-                    fi
-                elif [ -r "$WCNSS_PIL_RELEASE_MARKER" ]; then
-                    :
-                elif [ "$wlan_seen" -eq 0 ]; then
-                    if ! printf 'never-started\n' > \
-                        "$WCNSS_PIL_RELEASE_MARKER"; then
-                        result=1
-                        log_event err wifi wcnss-never-started-marker-failed \
-                            "$WCNSS_PIL_RELEASE_MARKER"
-                    else
-                        WCNSS_PIL_RELEASE_CONTROL_OK=1
-                    fi
-                else
-                    result=1
-                    log_event err wifi wcnss-pil-control-missing \
-                        "$WCNSS_PIL_CONTROL"
-                fi
-            else
+            if module_loaded wlan; then
                 result=1
+            elif ! android_service_running "$BOLIDE_BT_HAL_SERVICE"; then
+                wcnss_pil_release wifi "$wlan_seen" || result=1
             fi
             ;;
         bluetooth)
             android_stop "$BOLIDE_BT_HAL_SERVICE" || result=1
+            if ! module_loaded wlan; then
+                wcnss_pil_release bluetooth 1 || result=1
+            fi
             ;;
         audio)
             audio_modules_unload || result=1
             ;;
         modem)
-            android_stop "$BOLIDE_RMT_STORAGE_SERVICE" || result=1
+            if audio_pil_held; then
+                log_event warn modem rmt-storage-held-by-audio
+            else
+                android_stop "$BOLIDE_RMT_STORAGE_SERVICE" || result=1
+            fi
             ;;
         gnss)
             android_stop "$BOLIDE_GNSS_HAL_SERVICE" || result=1
@@ -1100,14 +1344,14 @@ hardware_stop()
             ;;
     esac
 
-    if [ "$subsystem" = wifi ] || [ "$subsystem" = audio ] ||
-        [ "$subsystem" = modem ]; then
+    if [ "$subsystem" = wifi ] || [ "$subsystem" = bluetooth ] ||
+        [ "$subsystem" = audio ] || [ "$subsystem" = modem ]; then
         if pil_release_verified "$subsystem"; then
             stopped_state=inactive
             stopped_reason=$PIL_RELEASE_REASON
         else
             case "$PIL_RELEASE_REASON" in
-                wifi-collapse-*|audio-collapse-*|modem-collapse-*)
+                wifi-collapse-*|bluetooth-collapse-*|audio-collapse-*|modem-collapse-*)
                     stopped_state=degraded
                     stopped_reason=$PIL_RELEASE_REASON
                     ;;
@@ -1119,14 +1363,18 @@ hardware_stop()
         fi
     fi
 
+    if [ "$subsystem" = audio ] && ! audio_rmt_storage_release; then
+        fail_state "$state_name" audio-rmt-storage-retained
+        return 1
+    fi
+
     write_state "$state_name" "$stopped_state" "$stopped_reason"
     [ "$result" -eq 0 ]
 }
 
 start_wifi()
 {
-    system_start wpa_supplicant.service &&
-        system_start connman.service
+    system_start_chain connman.service wpa_supplicant.service
 }
 
 stop_wifi()
@@ -1139,8 +1387,7 @@ stop_wifi()
 
 start_bluetooth()
 {
-    system_start bluebinder.service &&
-        system_start bluetooth.service
+    system_start_chain bluetooth.service bluebinder.service
 }
 
 stop_bluetooth()
@@ -1320,6 +1567,19 @@ start_subsystem()
     esac
 }
 
+# Stopping the last consumer makes systemd stop the StopWhenUnneeded hardware
+# unit on its own, which runs hardware-stop concurrently. A second teardown
+# raced it (rmmod saw the module already going away), so wait for the unit
+# instead whenever it is not settled inactive.
+hardware_unit_in_flight()
+{
+    case "$("$SYSTEMCTL_BIN" show -p ActiveState --value \
+        "bolide-hardware@$1.service" 2>/dev/null)" in
+        active|activating|deactivating|reloading) return 0 ;;
+    esac
+    return 1
+}
+
 stop_subsystem()
 {
     local subsystem=$1
@@ -1355,17 +1615,23 @@ stop_subsystem()
         fail_state "$subsystem" hardware-stop-state-reset-failed
         return 1
     fi
-    case "$subsystem:${2:-}" in
-        sensors:unit|touch:unit)
-            # Reverse systemd ordering defers hardware ExecStop until this
-            # unit exits. The status probe verifies teardown afterward.
-            write_state "$subsystem" stopping 'consumers-stopped;hardware-stop-pending'
-            return 0
-            ;;
-    esac
-    if "$SYSTEMCTL_BIN" is-active --quiet \
-        "bolide-hardware@$subsystem.service"; then
+    if [ "${2:-}" = unit ] &&
+        "$SYSTEMCTL_BIN" is-active --quiet \
+            "bolide-hardware@$subsystem.service"; then
+        # Reverse systemd ordering defers hardware ExecStop until this
+        # unit exits. The status probe verifies teardown afterward.
+        write_state "$subsystem" stopping 'consumers-stopped;hardware-stop-pending'
+        return 0
+    fi
+    if hardware_unit_in_flight "$subsystem"; then
         if ! system_stop "bolide-hardware@$subsystem.service"; then
+            fail_state "$subsystem" hardware-stop-failed
+            return 1
+        fi
+        # A teardown that finished before the stale state was cleared left no
+        # record. Repeating it is idempotent.
+        if [ ! -r "$STATE_DIR/hardware-$subsystem.state" ] &&
+            ! hardware_stop "$subsystem"; then
             fail_state "$subsystem" hardware-stop-failed
             return 1
         fi
@@ -1384,7 +1650,7 @@ stop_subsystem()
                     "$STATE_DIR/hardware-$subsystem.reason" \
                     2>/dev/null || printf unknown)
                 case "$subsystem:$hardware_reason" in
-                    wifi:wifi-collapse-*|audio:audio-collapse-*|modem:modem-collapse-*)
+                    wifi:wifi-collapse-*|bluetooth:bluetooth-collapse-*|audio:audio-collapse-*|modem:modem-collapse-*)
                         write_state "$subsystem" degraded \
                             "consumers-stopped;hardware-degraded:$hardware_reason"
                         ;;
@@ -1459,6 +1725,111 @@ print_hardware_status()
     fi
 }
 
+finish_unit_stop()
+{
+    local subsystem=$1
+    local hardware_state=$2
+    local unit state consumers recorded reason
+    case "$hardware_state" in
+        active|activating|deactivating|reloading) return 0 ;;
+    esac
+    case "$subsystem" in
+        wifi) consumers='connman.service wpa_supplicant.service' ;;
+        bluetooth) consumers='bluetooth.service bluebinder.service' ;;
+        sensors) consumers=sensorfwd.service ;;
+        *) consumers= ;;
+    esac
+    for unit in "bolide-subsystem@$subsystem.service" $consumers; do
+        state=$("$SYSTEMCTL_BIN" show -p ActiveState --value "$unit" 2>/dev/null) ||
+            state=unknown
+        case "$state" in
+            active|activating|deactivating|reloading) return 0 ;;
+            inactive|failed) ;;
+            *) fail_state "$subsystem" unit-stop-unverified; return 1 ;;
+        esac
+    done
+    if [ "$hardware_state" = failed ]; then
+        fail_state "hardware-$subsystem" hardware-stop-unit-failed
+        fail_state "$subsystem" hardware-stop-failed
+        return 1
+    fi
+    if [ "$subsystem" = sensors ]; then
+        if [ "$hardware_state" != inactive ] ||
+            [ "$(cat "$STATE_DIR/hardware-sensors.state" 2>/dev/null)" != inactive ] ||
+            [ "$(cat "$STATE_DIR/hardware-sensors.reason" 2>/dev/null)" != stopped ] ||
+            ! sensor_stack_stopped; then
+            fail_state hardware-sensors sensor-stack-stop-unverified
+            fail_state sensors hardware-stop-failed
+            return 1
+        fi
+        write_state sensors inactive consumers-stopped-hardware-stopped
+        return 0
+    fi
+    if [ "$hardware_state" != inactive ]; then
+        fail_state "$subsystem" "hardware-stop-unverified:$hardware_state"
+        return 1
+    fi
+    if [ ! -r "$STATE_DIR/hardware-$subsystem.state" ]; then
+        fail_state "$subsystem" hardware-stop-state-missing
+        return 1
+    fi
+    recorded=$(cat "$STATE_DIR/hardware-$subsystem.state")
+    reason=$(cat "$STATE_DIR/hardware-$subsystem.reason" 2>/dev/null ||
+        printf unknown)
+    if hardware_live "$subsystem"; then
+        fail_state "$subsystem" "hardware-faulted:live-after-stop"
+        return 1
+    fi
+    case "$recorded:$subsystem:$reason" in
+        inactive:*)
+            write_state "$subsystem" inactive \
+                consumers-stopped-hardware-stopped
+            ;;
+        degraded:wifi:wifi-collapse-*|degraded:bluetooth:bluetooth-collapse-*|degraded:audio:audio-collapse-*|degraded:modem:modem-collapse-*)
+            write_state "$subsystem" degraded \
+                "consumers-stopped;hardware-degraded:$reason"
+            ;;
+        *)
+            fail_state "$subsystem" "hardware-faulted:$reason"
+            return 1
+            ;;
+    esac
+}
+
+hardware_status()
+{
+    local subsystem=$1
+    local state_name
+    local value
+    local reason
+    local sleep_status
+    local gesture
+    if ! valid_subsystem "$subsystem"; then
+        printf 'hardware-%s unknown unsupported-subsystem\n' "$subsystem"
+        return 2
+    fi
+    state_name="hardware-$subsystem"
+    if [ ! -f "$STATE_DIR/$state_name.state" ]; then
+        printf '%s unknown not-requested\n' "$state_name"
+    else
+        value=$(cat "$STATE_DIR/$state_name.state")
+        reason=$(cat "$STATE_DIR/$state_name.reason" 2>/dev/null || printf unknown)
+        printf '%s %s %s\n' "$state_name" "$value" "$reason"
+    fi
+    if [ "$subsystem" = touch ]; then
+        sleep_status=unknown
+        gesture=unknown
+        if resolve_touch_easy_wake_file; then
+            sleep_status=$("$TOUCH_READ_BIN" \
+                "$TOUCH_SLEEP_STATUS" 2>/dev/null || printf unknown)
+            gesture=$("$TOUCH_READ_BIN" \
+                "$TOUCH_EASY_WAKE_GESTURE" 2>/dev/null || printf unknown)
+        fi
+        printf 'touch-diagnostics sleep_status=%s gesture=%s\n' \
+            "$sleep_status" "$gesture"
+    fi
+}
+
 finish_sensor_unit_stop()
 {
     local hardware_state=$1
@@ -1498,10 +1869,9 @@ hardware_status()
     fi
     unit="bolide-hardware@$subsystem.service"
     state=$("$SYSTEMCTL_BIN" show -p ActiveState --value "$unit" 2>/dev/null || printf unknown)
-    if [ "$subsystem" = sensors ] &&
-        [ "$(cat "$STATE_DIR/sensors.state" 2>/dev/null)" = stopping ] &&
-        [ "$(cat "$STATE_DIR/sensors.reason" 2>/dev/null)" = 'consumers-stopped;hardware-stop-pending' ]; then
-        finish_sensor_unit_stop "$state"
+    if [ "$(cat "$STATE_DIR/$subsystem.state" 2>/dev/null)" = stopping ] &&
+        [ "$(cat "$STATE_DIR/$subsystem.reason" 2>/dev/null)" = 'consumers-stopped;hardware-stop-pending' ]; then
+        finish_unit_stop "$subsystem" "$state"
         return $?
     fi
     case "$state" in
@@ -1518,14 +1888,31 @@ hardware_status()
                 write_state "hardware-$subsystem" active liveness-verified
             fi
         else
+            if [ "$subsystem" = touch ] &&
+                [ -r "$STATE_DIR/hardware-touch.reason" ]; then
+                case "$(cat "$STATE_DIR/hardware-touch.reason" \
+                    2>/dev/null || printf unknown)" in
+                    touch-*) return 1 ;;
+                    easy-wake-enabled)
+                        if [ "$(cat "$STATE_DIR/touch.state" \
+                            2>/dev/null || printf unknown)" = active ] &&
+                            [ "$(cat "$STATE_DIR/touch.reason" \
+                                2>/dev/null || printf unknown)" \
+                                = easy-wake-ready ]; then
+                            write_state hardware-touch active easy-wake-enabled
+                            return 0
+                        fi
+                        ;;
+                esac
+            fi
             write_state "hardware-$subsystem" faulted "live-without-active-unit:$state"
             return 1
         fi
         return 0
     fi
-    if [ "$subsystem" = audio ] && audio_hardware_present; then
+    if [ "$subsystem" = audio ] && audio_pil_held; then
         write_state hardware-audio faulted \
-            "modules-without-active-unit:$state"
+            "adsp-held-without-active-unit:$state"
         return 1
     fi
     if [ "$subsystem" = audio ] &&
@@ -1560,8 +1947,18 @@ hardware_status()
     fi
     if [ "$subsystem" = wifi ] &&
         [ "$(subsystem_state wcnss 2>/dev/null ||
-            printf unavailable)" != OFFLINE ]; then
+            printf unavailable)" != OFFLINE ] &&
+        ! android_service_running "$BOLIDE_BT_HAL_SERVICE"; then
         write_state hardware-wifi faulted \
+            "wcnss-state-not-offline:$(subsystem_state wcnss \
+                2>/dev/null || printf unavailable)"
+        return 1
+    fi
+    if [ "$subsystem" = bluetooth ] &&
+        [ "$(subsystem_state wcnss 2>/dev/null ||
+            printf unavailable)" != OFFLINE ] &&
+        ! module_loaded wlan; then
+        write_state hardware-bluetooth faulted \
             "wcnss-state-not-offline:$(subsystem_state wcnss \
                 2>/dev/null || printf unavailable)"
         return 1

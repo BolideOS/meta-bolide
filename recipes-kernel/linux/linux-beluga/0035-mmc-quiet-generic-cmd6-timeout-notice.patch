@@ -1,0 +1,32 @@
+From 0000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Fri, 11 Dec 2026 12:00:00 -0800
+Subject: [PATCH] mmc: keep the generic CMD6 timeout notice out of the journal
+
+Linux 4.9.337 prints "unspecified timeout for CMD6 - use generic" at warning
+level every time __mmc_switch() runs with a zero timeout. The eMMC cache flush
+that follows each journal commit and sync uses that path, so the watch logged
+about one line every 2.5 seconds, and journald (MaxLevelStore=warning) stored
+every one of them. Each stored line dirties the persistent journal, which
+sys_sync() then flushes before the next suspend.
+
+The generic CMD6 time is the intended fallback, not a fault, so make the
+notice a debug message. The timeout used is unchanged.
+
+Upstream-Status: Inappropriate [BolideOS Beluga power policy]
+---
+
+diff --git a/drivers/mmc/core/mmc_ops.c b/drivers/mmc/core/mmc_ops.c
+--- a/drivers/mmc/core/mmc_ops.c
++++ b/drivers/mmc/core/mmc_ops.c
+@@ -567,8 +567,8 @@ static int __mmc_switch(struct mmc_card *card, u8 set, u8 index, u8 value,
+ 
+ 	/* We have an unspecified cmd timeout, use the fallback value. */
+ 	if (!timeout_ms) {
+-		pr_warn("%s: unspecified timeout for CMD6 - use generic\n",
+-			mmc_hostname(host));
++		pr_debug("%s: unspecified timeout for CMD6 - use generic\n",
++			 mmc_hostname(host));
+ 		timeout_ms = card->ext_csd.generic_cmd6_time;
+ 	}
+ 

@@ -1,0 +1,199 @@
+From: BolideOS <noreply@bolideos.invalid>
+Subject: [PATCH] usb: f_fs: optionally release UDC PM reference on bus suspend
+
+FunctionFS keeps a runtime-PM reference on the UDC while enabled, so a
+connected host that suspends the bus never lets the OTG controller enter
+LPM and 78d9000.usb stays a wake source. Track the reference with a flag
+under a dedicated lock, and, only with the default-off
+BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND option, drop it on bus suspend
+and retake it on resume. Callers are serialized by cdev->lock.
+
+With the option off the stock get/put calls are kept unchanged. With it on,
+a failed get fails the enable (endpoints disabled, no ENABLE event) and is
+logged on resume, where the void callback cannot fail.
+
+Upstream-Status: Inappropriate [BolideOS Beluga power candidate]
+---
+diff --git a/drivers/usb/gadget/function/f_fs.c b/drivers/usb/gadget/function/f_fs.c
+--- a/drivers/usb/gadget/function/f_fs.c	2026-12-07 17:14:59.145037938 -0800
++++ b/drivers/usb/gadget/function/f_fs.c	2026-12-07 17:20:54.469116756 -0800
+@@ -1983,6 +1983,7 @@
+ 	ffs->state = FFS_READ_DESCRIPTORS;
+ 	mutex_init(&ffs->mutex);
+ 	spin_lock_init(&ffs->eps_lock);
++	spin_lock_init(&ffs->autopm_lock);
+ 	init_waitqueue_head(&ffs->ev.waitq);
+ 	init_completion(&ffs->ep0req_completion);
+ 	init_completion(&ffs->epout_completion);
+@@ -3614,6 +3615,46 @@
+ 	ffs_log("exit");
+ }
+ 
++/*
++ * The runtime-PM reference is taken and dropped only through this helper.
++ * Flag update and the irq-safe async get/put happen under autopm_lock, so
++ * the usage count can never be dropped without a matching get, nor leaked.
++ * All callers run under cdev->lock or in unbind, with ffs->gadget bound.
++ * Used only with BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND; otherwise the
++ * stock unconditional get/put calls are kept.
++ * enabled: new host-enabled state, -1 to leave it unchanged, or -2 to leave
++ * it unchanged and take the reference only if currently enabled (resume).
++ * want_held: whether the reference should be held afterwards.
++ * Returns the error of a failed get (nothing is then held), else 0.
++ */
++static int ffs_autopm_update(struct ffs_data *ffs, int enabled,
++			     bool want_held)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&ffs->autopm_lock, flags);
++	if (enabled >= 0)
++		ffs->autopm_enabled = enabled;
++	if (enabled == -2)
++		want_held = ffs->autopm_enabled;
++	if (want_held && !ffs->autopm_held && !ffs->gadget) {
++		/* No gadget, so no PM reference can be taken */
++		ret = -ENODEV;
++	} else if (want_held && !ffs->autopm_held) {
++		/* A failed get rolls its own increment back; hold nothing */
++		ret = usb_gadget_autopm_get_async(ffs->gadget);
++		if (!ret)
++			ffs->autopm_held = true;
++	} else if (!want_held && ffs->autopm_held) {
++		ffs->autopm_held = false;
++		/* matching put to allow LPM on disconnect */
++		usb_gadget_autopm_put_async(ffs->gadget);
++	}
++	spin_unlock_irqrestore(&ffs->autopm_lock, flags);
++	return ret;
++}
++
+ static int ffs_func_set_alt(struct usb_function *f,
+ 			    unsigned interface, unsigned alt)
+ {
+@@ -3632,8 +3673,11 @@
+ 	if (ffs->func) {
+ 		ffs_func_eps_disable(ffs->func);
+ 		ffs->func = NULL;
+-		/* matching put to allow LPM on disconnect */
+-		usb_gadget_autopm_put_async(ffs->gadget);
++		if (IS_ENABLED(CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND))
++			ffs_autopm_update(ffs, 0, false);
++		else
++			/* matching put to allow LPM on disconnect */
++			usb_gadget_autopm_put_async(ffs->gadget);
+ 	}
+ 
+ 	if (ffs->state == FFS_DEACTIVATED) {
+@@ -3655,9 +3699,21 @@
+ 	ffs->func = func;
+ 	ret = ffs_func_eps_enable(func);
+ 	if (likely(ret >= 0)) {
+-		ffs_event_add(ffs, FUNCTIONFS_ENABLE);
+-		/* Disable USB LPM later on bus_suspend */
+-		usb_gadget_autopm_get_async(ffs->gadget);
++		if (IS_ENABLED(CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND)) {
++			ret = ffs_autopm_update(ffs, 1, true);
++			if (ret) {
++				/* Without the reference the host must not see us enabled */
++				ffs_func_eps_disable(func);
++				ffs->func = NULL;
++				ffs_autopm_update(ffs, 0, false);
++			} else {
++				ffs_event_add(ffs, FUNCTIONFS_ENABLE);
++			}
++		} else {
++			ffs_event_add(ffs, FUNCTIONFS_ENABLE);
++			/* Disable USB LPM later on bus_suspend */
++			usb_gadget_autopm_get_async(ffs->gadget);
++		}
+ 	}
+ 	ffs_log("exit: ret %d", ret);
+ 
+@@ -3770,6 +3826,8 @@
+ 	ffs_log("enter");
+ 
+ 	ffs_event_add(ffs_func_from_usb(f)->ffs, FUNCTIONFS_SUSPEND);
++	if (IS_ENABLED(CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND))
++		ffs_autopm_update(ffs_func_from_usb(f)->ffs, -1, false);
+ 
+ 	ffs_log("exit");
+ }
+@@ -3780,6 +3838,20 @@
+ 
+ 	ffs_log("enter");
+ 
++	if (IS_ENABLED(CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND)) {
++		int ret = ffs_autopm_update(ffs_func_from_usb(f)->ffs, -2,
++					    true);
++
++		/*
++		 * The callback cannot fail. The bus is resumed and the next
++		 * resume or set_alt retries; the failure is made visible.
++		 */
++		if (ret) {
++			pr_err_ratelimited("f_fs: UDC PM get failed on resume: %d\n",
++					   ret);
++			ffs_log("autopm get failed on resume: %d", ret);
++		}
++	}
+ 	ffs_event_add(ffs_func_from_usb(f)->ffs, FUNCTIONFS_RESUME);
+ 
+ 	ffs_log("exit");
+@@ -4156,6 +4228,9 @@
+ 	if (ffs->func == func) {
+ 		ffs_func_eps_disable(func);
+ 		ffs->func = NULL;
++		/* only the active instance owns the reference */
++		if (IS_ENABLED(CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND))
++			ffs_autopm_update(ffs, 0, false);
+ 	}
+ 
+ 	if (!--opts->refcnt)
+diff --git a/drivers/usb/gadget/function/u_fs.h b/drivers/usb/gadget/function/u_fs.h
+--- a/drivers/usb/gadget/function/u_fs.h	2026-12-07 17:14:59.146172558 -0800
++++ b/drivers/usb/gadget/function/u_fs.h	2026-12-07 17:15:12.377771225 -0800
+@@ -182,6 +182,18 @@
+ 	/* how many files are opened (EP0 and others) */
+ 	atomic_t			opened;
+ 
++	/*
++	 * UDC runtime-PM reference owned by the enabled function.  All three
++	 * fields change together under autopm_lock, which is also held across
++	 * the (asynchronous, irq-safe) get/put so that the reference count
++	 * follows the flags in the order they were changed.
++	 * autopm_enabled: the function is enabled by the host.
++	 * autopm_held: a reference is currently taken.
++	 */
++	spinlock_t			autopm_lock;
++	bool				autopm_enabled;
++	bool				autopm_held;
++
+ 	/* EP0 state */
+ 	enum ffs_state			state;
+ 
+diff --git a/drivers/usb/gadget/Kconfig b/drivers/usb/gadget/Kconfig
+--- a/drivers/usb/gadget/Kconfig
++++ b/drivers/usb/gadget/Kconfig
+@@ -409,6 +409,20 @@
+ 	  implemented in kernel space (for instance Ethernet, serial or
+ 	  mass storage) and other are implemented in user space.
+ 
++config BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND
++	bool "Beluga FunctionFS releases its USB PM reference on host suspend"
++	depends on USB_F_FS && BOLIDE_BELUGA_USB_LPM_ON_DEV_SUSPEND
++	default n
++	help
++	  FunctionFS holds a runtime-PM reference on the UDC for as long as
++	  its function is enabled, which keeps the USB controller out of
++	  low-power mode even after the connected host has suspended the bus.
++	  Select this to drop that reference while the bus is suspended and
++	  retake it on resume or bus reset.  Only a connected, host-suspended
++	  bus is affected; the 2 mA suspend current policy is unchanged.
++	  This is a candidate power policy; suspend, resume, charge and USB
++	  recovery must be qualified on device before it is accepted.
++
+ config USB_CONFIGFS_F_MTP
+ 	boolean "MTP gadget"
+ 	depends on USB_CONFIGFS

@@ -1,0 +1,1521 @@
+Upstream-Status: Pending
+
+diff --git i/src/CMakeLists.txt w/src/CMakeLists.txt
+index 3b641a279a76113e7e1162401c08e22333f382fe..bd60ce842ece8ce3732d70a45197f12ba6d8544c 100644
+--- i/src/CMakeLists.txt
++++ w/src/CMakeLists.txt
+@@ -1,2 +1,8 @@
+-add_executable(lcd-tools lcd-tools.cpp catfish-tools.cpp rubyfish-tools.cpp koi-tools.cpp medaka-tools.cpp)
++add_executable(lcd-tools
++	lcd-tools.cpp
++	catfish-tools.cpp
++	rubyfish-tools.cpp
++	koi-tools.cpp
++	medaka-tools.cpp
++	nanohub-mcu.cpp)
+ target_link_libraries(lcd-tools PUBLIC CLI11::CLI11 Mlite5::Mlite5 Qt::Core ${LIBHYBRIS_LIBRARIES})
+diff --git i/src/catfish-tools.cpp w/src/catfish-tools.cpp
+index 0dc09552ff78947425e369abdb8fbcdf516567af..61d3bb298c640b049dc18dd516bd59c2d82c3c2b 100644
+--- i/src/catfish-tools.cpp
++++ w/src/catfish-tools.cpp
+@@ -1,17 +1,78 @@
+ #include "catfish-tools.h"
+ 
+-#include <iostream>
++#include <cerrno>
++#include <cstdlib>
++#include <ctime>
+ #include <dlfcn.h>
+ #include <hybris/common/dlfcn.h>
+ #include <hybris/properties/properties.h>
++#include <iostream>
+ #include <MGConfItem>
+ 
+-CatfishLcdTools::CatfishLcdTools() {
++namespace {
++
++using AsteroidOS::Lcd::Nanohub::Capabilities;
++using AsteroidOS::Lcd::Nanohub::NanohubMcuBackend;
++using AsteroidOS::Lcd::Nanohub::PosixWriteTransport;
++using AsteroidOS::Lcd::Nanohub::ResultStatus;
++using AsteroidOS::Lcd::Nanohub::TimeState;
++using AsteroidOS::Lcd::Nanohub::WriteResult;
++
++Capabilities catfishCapabilities()
++{
++	Capabilities capabilities;
++	capabilities.nanohubDevice = "/dev/nanohub";
++	capabilities.modePath =
++		"/sys/class/nanohub/nanohub/mode";
++	capabilities.lcdMutexPath =
++		"/sys/class/nanohub/nanohub/lcd_mutex";
++	capabilities.safeModes = {2, 3};
++	return capabilities;
++}
++
++bool nativeBackendRequested()
++{
++	const char *selection =
++		std::getenv("LCD_TOOLS_NATIVE_NANOHUB");
++	return selection && std::string(selection) == "1";
++}
++
++int reportResult(
++	const char *operation, const WriteResult &result)
++{
++	if (result.ok())
++		return 0;
++	std::cerr << "NanoHub " << operation
++	          << " failed: " << result.message << std::endl;
++	return result.errorCode != 0 ? result.errorCode : -EIO;
++}
++
++int missingBlobFunction(const char *operation)
++{
++	std::cerr << "libmcutool operation unavailable: "
++	          << operation << std::endl;
++	return -ENODEV;
++}
++
++} // namespace
++
++CatfishLcdTools::CatfishLcdTools()
++	: mcutool_handle(nullptr)
++	, native_backend_enabled(nativeBackendRequested())
++{
++	nativeFunctions = {};
++	if (native_backend_enabled) {
++		nanohub_backend = std::make_unique<NanohubMcuBackend>(
++			catfishCapabilities(),
++			std::make_shared<PosixWriteTransport>());
++		return;
++	}
+ 	mcutool_handle = OpenLibrary();
+ 	LoadSymbols();
+ }
+ CatfishLcdTools::~CatfishLcdTools() {
+-	CloseLibrary(mcutool_handle);
++	if (mcutool_handle)
++		CloseLibrary(mcutool_handle);
+ }
+ 
+ void* CatfishLcdTools::OpenLibrary() {
+@@ -51,6 +112,8 @@ void CatfishLcdTools::LoadSymbols() {
+ }
+ 
+ int CatfishLcdTools::CloseLibrary(void* lib_mcutool) {
++	if (!lib_mcutool)
++		return 0;
+ 	if (hybris_dlclose(lib_mcutool)) {
+ 		std::cerr << "Failed to safely close the library" << std::endl;
+ 		return -1;
+@@ -59,19 +122,58 @@ int CatfishLcdTools::CloseLibrary(void* lib_mcutool) {
+ }
+ 
+ int CatfishLcdTools::SyncTime() {
+-	auto use12h = new MGConfItem("/org/asteroidos/settings/use-12h-format");
++	MGConfItem use12h(
++		"/org/asteroidos/settings/use-12h-format");
++	const bool twelveHour =
++		use12h.value(false).toBool();
+ 
+-	if (use12h->value(false).toBool()) {
++	if (native_backend_enabled) {
++		const std::time_t now = std::time(nullptr);
++		std::tm localTime{};
++		if (now < 0 || !::localtime_r(&now, &localTime))
++			return reportResult(
++				"sync-time",
++				{
++					ResultStatus::InvalidArgument,
++					-EINVAL,
++					0,
++					"system time unavailable"
++				});
++		TimeState timeState;
++		timeState.unixSeconds =
++			static_cast<std::uint64_t>(now);
++		timeState.utcOffsetSeconds =
++			static_cast<std::int32_t>(localTime.tm_gmtoff);
++		timeState.twentyFourHour = !twelveHour;
++		return reportResult(
++			"sync-time",
++			nanohub_backend->syncTime(timeState));
++	}
++
++	if (twelveHour) {
+ 		property_set("persist.sys.time_12_24", "12");
+ 	} else {
+ 		property_set("persist.sys.time_12_24", "24");
+ 	}
+ 
++	if (!nativeFunctions.syncTime)
++		return missingBlobFunction("syncTime");
+ 	return nativeFunctions.syncTime();
+ }
+ 
+ int CatfishLcdTools::PrepareTimepiece() {
++	if (native_backend_enabled) {
++		return reportResult(
++			"prepare-timepiece",
++			nanohub_backend->prepareTimepiece());
++	}
+ 	int res;
++	if (!nativeFunctions.autoLowPowerScreen
++	    || !nativeFunctions.cutOffScreen
++	    || !nativeFunctions.wipeBandModeData
++	    || !nativeFunctions.bandMode) {
++		return missingBlobFunction("prepareTimepiece");
++	}
+ 	res = nativeFunctions.autoLowPowerScreen(0, 0, true);
+ 	if (res) {
+ 		std::cerr << "ERROR autoLowPowerScreen: " << res << std::endl;
+@@ -100,26 +202,101 @@ int CatfishLcdTools::PrepareTimepiece() {
+ }
+ 
+ int CatfishLcdTools::DisableStepCounter() {
++	if (native_backend_enabled)
++		return reportResult(
++			"disable-stepcounter",
++			nanohub_backend->enableStepCounter(false));
++	if (!nativeFunctions.enableStepCounter)
++		return missingBlobFunction("enableStepCounter");
+ 	return nativeFunctions.enableStepCounter(0, 0, false);
+ }
+ 
+ int CatfishLcdTools::EnableStepCounter() {
++	if (native_backend_enabled)
++		return reportResult(
++			"enable-stepcounter",
++			nanohub_backend->enableStepCounter(true));
++	if (!nativeFunctions.enableStepCounter)
++		return missingBlobFunction("enableStepCounter");
+ 	return nativeFunctions.enableStepCounter(0, 0, true);
+ }
+ 
+ int CatfishLcdTools::DisableHeartRate() {
++	if (native_backend_enabled)
++		return reportResult(
++			"disable-heartrate",
++			nanohub_backend->enableHeartRate(false));
++	if (!nativeFunctions.enableHeartRate)
++		return missingBlobFunction("enableHeartRate");
+ 	return nativeFunctions.enableHeartRate(0, 0, false);
+ }
+ 
+ int CatfishLcdTools::EnableHeartRate() {
++	if (native_backend_enabled)
++		return reportResult(
++			"enable-heartrate",
++			nanohub_backend->enableHeartRate(true));
++	if (!nativeFunctions.enableHeartRate)
++		return missingBlobFunction("enableHeartRate");
+ 	return nativeFunctions.enableHeartRate(0, 0, true);
+ }
+ 
+ int CatfishLcdTools::DisableMotion() {
++	if (native_backend_enabled)
++		return reportResult(
++			"disable-motion",
++			nanohub_backend->enableMotion(false));
++	if (!nativeFunctions.enableMotion)
++		return missingBlobFunction("enableMotion");
+ 	return nativeFunctions.enableMotion(0, 0, false);
+ }
+ 
+ int CatfishLcdTools::EnableMotion() {
++	if (native_backend_enabled)
++		return reportResult(
++			"enable-motion",
++			nanohub_backend->enableMotion(true));
++	if (!nativeFunctions.enableMotion)
++		return missingBlobFunction("enableMotion");
+ 	return nativeFunctions.enableMotion(0, 0, true);
+ }
+ 
++bool CatfishLcdTools::NativeBackendEnabled() const
++{
++	return native_backend_enabled;
++}
++
++int CatfishLcdTools::SetLcdMutex(bool locked)
++{
++	if (!native_backend_enabled) {
++		return reportResult(
++			"lcd-mutex",
++			{
++				ResultStatus::NotSupported,
++				-ENOTSUP,
++				0,
++				"lcd mutex native opt-in required"
++			});
++	}
++	return reportResult(
++		"lcd-mutex",
++		nanohub_backend->setLcdMutex(locked));
++}
++
++int CatfishLcdTools::SetLcdMode(int mode)
++{
++	if (!native_backend_enabled) {
++		return reportResult(
++			"lcd-mode",
++			{
++				ResultStatus::NotSupported,
++				-ENOTSUP,
++				0,
++				"lcd mode native opt-in required"
++			});
++	}
++	return reportResult(
++		"lcd-mode",
++		nanohub_backend->setMode(mode));
++}
++
+diff --git i/src/catfish-tools.h w/src/catfish-tools.h
+index 6e205c2a1712d9d3eb11379ba6def7c1fef8c0a0..0b8fe4e5b1d91a7ca1168d8c083c724432bdc12a 100644
+--- i/src/catfish-tools.h
++++ w/src/catfish-tools.h
+@@ -1,7 +1,10 @@
+ #ifndef ASTEROIDOS_CATFISH_TOOLS_H
+ #define ASTEROIDOS_CATFISH_TOOLS_H
+ 
++#include "nanohub-mcu.h"
++
+ #include <cstdint>
++#include <memory>
+ 
+ class CatfishLcdTools {
+ public:
+@@ -15,12 +18,18 @@ public:
+ 	virtual int EnableHeartRate();
+ 	virtual int DisableMotion();
+ 	virtual int EnableMotion();
++	virtual int SetLcdMutex(bool locked);
++	virtual int SetLcdMode(int mode);
++	bool NativeBackendEnabled() const;
+ private:
+ 	void* OpenLibrary();
+ 	void LoadSymbols();
+ 	void* LoadSymbol(const char *symbol_string);
+ 	int CloseLibrary(void* lib_mcutool);
+ 	void* mcutool_handle;
++	std::unique_ptr<AsteroidOS::Lcd::Nanohub::NanohubMcuBackend>
++		nanohub_backend;
++	bool native_backend_enabled;
+ 
+ 	typedef struct nativeFunctions_t {
+ 		int (*autoLowPowerScreen)(int32_t, int32_t, int32_t enable);
+diff --git i/src/lcd-tools.cpp w/src/lcd-tools.cpp
+index baa7c27ef861b8dcd13d2c90eb5d2c8a48250f14..07588706f3b1d1740855a64d197e185c388314ef 100644
+--- i/src/lcd-tools.cpp
++++ w/src/lcd-tools.cpp
+@@ -13,6 +13,11 @@ int main( int argc, char** argv ) {
+ 
+ 	QSettings m_settings(CONFIG_FILE, QSettings::IniFormat);
+ 	const QString machineCodename = m_settings.value("Identity/MACHINE", "unknown").toString();
++	int operationStatus = 0;
++	auto recordStatus = [&operationStatus](int result) {
++		if (result < 0)
++			operationStatus = result;
++	};
+ 
+ 	CLI::App app{"lcd-tools: Various controls for watches with a secondary display"};
+ 	if (machineCodename == "koi") {
+@@ -34,14 +39,18 @@ int main( int argc, char** argv ) {
+ 	}
+ 	else if (machineCodename == "catfish") {
+ 		CatfishLcdTools catfish;
+-		app.add_flag("--sync-time",[&catfish](int){ catfish.SyncTime(); },"Sync lcd time with linux time");
+-		app.add_flag("--prepare-timepiece",[&catfish](int){ catfish.PrepareTimepiece(); },"(Catfish) Start timepiece only mode");
+-		app.add_flag("--enable-stepcounter",[&catfish](int){ catfish.EnableStepCounter(); },"(Catfish) Enable the step counter");
+-		app.add_flag("--disable-stepcounter",[&catfish](int){ catfish.DisableStepCounter(); },"(Catfish) Disable the step counter");
+-		app.add_flag("--enable-heartrate",[&catfish](int){ catfish.EnableHeartRate(); },"(Catfish) Enable the heart rate sensor");
+-		app.add_flag("--disable-heartrate",[&catfish](int){ catfish.DisableHeartRate(); },"(Catfish) Disable the heart rate sensor");
+-		app.add_flag("--enable-motion",[&catfish](int){ catfish.EnableMotion(); },"(Catfish) Enable motion");
+-		app.add_flag("--disable-motion",[&catfish](int){ catfish.DisableMotion(); },"(Catfish) Disable motion");
++		app.add_flag("--sync-time",[&](int){ recordStatus(catfish.SyncTime()); },"Sync lcd time with linux time");
++		app.add_flag("--prepare-timepiece",[&](int){ recordStatus(catfish.PrepareTimepiece()); },"(Catfish) Start timepiece only mode");
++		app.add_flag("--enable-stepcounter",[&](int){ recordStatus(catfish.EnableStepCounter()); },"(Catfish) Enable the step counter");
++		app.add_flag("--disable-stepcounter",[&](int){ recordStatus(catfish.DisableStepCounter()); },"(Catfish) Disable the step counter");
++		app.add_flag("--enable-heartrate",[&](int){ recordStatus(catfish.EnableHeartRate()); },"(Catfish) Enable the heart rate sensor");
++		app.add_flag("--disable-heartrate",[&](int){ recordStatus(catfish.DisableHeartRate()); },"(Catfish) Disable the heart rate sensor");
++		app.add_flag("--enable-motion",[&](int){ recordStatus(catfish.EnableMotion()); },"(Catfish) Enable motion");
++		app.add_flag("--disable-motion",[&](int){ recordStatus(catfish.DisableMotion()); },"(Catfish) Disable motion");
++		app.add_flag("--lcd-mutex-on",[&](int){ recordStatus(catfish.SetLcdMutex(true)); },"(Catfish native) Enable the LCD mutex");
++		app.add_flag("--lcd-mutex-off",[&](int){ recordStatus(catfish.SetLcdMutex(false)); },"(Catfish native) Disable the LCD mutex");
++		app.add_flag("--lcd-ambient-mode",[&](int){ recordStatus(catfish.SetLcdMode(2)); },"(Catfish native) Select ambient mode");
++		app.add_flag("--lcd-normal-mode",[&](int){ recordStatus(catfish.SetLcdMode(3)); },"(Catfish native) Select normal mode");
+ 		app.add_flag("--session-restart","Initialise LCD for user session restart"); // this isn't used on catfish, but the service to error out if this option isn't present.
+ 		CLI11_PARSE(app, argc, argv);
+ 	}
+@@ -59,5 +68,5 @@ int main( int argc, char** argv ) {
+ 		CLI11_PARSE(app, argc, argv);
+ 	}
+ 
+-	return 0;
++	return operationStatus < 0 ? 1 : 0;
+ }
+diff --git i/src/nanohub-mcu.cpp w/src/nanohub-mcu.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e35f86ee248d018c1d2350531ade8d7423cce316
+--- /dev/null
++++ w/src/nanohub-mcu.cpp
+@@ -0,0 +1,320 @@
++#include "nanohub-mcu.h"
++
++#include <algorithm>
++#include <cerrno>
++#include <fcntl.h>
++#include <poll.h>
++#include <unistd.h>
++
++namespace AsteroidOS::Lcd::Nanohub {
++
++namespace {
++
++void appendLittleEndian(
++	std::vector<std::uint8_t> *destination, std::uint64_t value,
++	std::size_t bytes)
++{
++	for (std::size_t index = 0; index < bytes; ++index)
++		destination->push_back(
++			static_cast<std::uint8_t>((value >> (index * 8)) & 0xff));
++}
++
++WriteResult invalidArgument(const std::string &message)
++{
++	return {
++		ResultStatus::InvalidArgument,
++		-EINVAL,
++		0,
++		message
++	};
++}
++
++WriteResult safetyViolation(const std::string &message)
++{
++	return {
++		ResultStatus::SafetyViolation,
++		-EPERM,
++		0,
++		message
++	};
++}
++
++} // namespace
++
++bool WriteResult::ok() const
++{
++	return status == ResultStatus::Ok;
++}
++
++int PosixWriteIo::openForWriting(const std::string &path)
++{
++	return ::open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NONBLOCK);
++}
++
++long PosixWriteIo::writeBytes(
++	int fd, const std::uint8_t *data, std::size_t size)
++{
++	return static_cast<long>(::write(fd, data, size));
++}
++
++int PosixWriteIo::waitUntilWritable(int fd, int timeoutMs)
++{
++	pollfd descriptor{};
++	descriptor.fd = fd;
++	descriptor.events = POLLOUT;
++	return ::poll(&descriptor, 1, timeoutMs);
++}
++
++int PosixWriteIo::closeFd(int fd)
++{
++	return ::close(fd);
++}
++
++PosixWriteTransport::PosixWriteTransport(
++	std::string fileRoot, std::unique_ptr<WriteIo> io)
++	: m_fileRoot(std::move(fileRoot))
++	, m_io(std::move(io))
++{
++}
++
++std::string PosixWriteTransport::resolvePath(
++	const std::string &path) const
++{
++	if (m_fileRoot.empty())
++		return path;
++	return path.front() == '/'
++		? m_fileRoot + path
++		: m_fileRoot + "/" + path;
++}
++
++WriteResult PosixWriteTransport::failIo(
++	const std::string &action, int systemError,
++	std::size_t bytesWritten) const
++{
++	return {
++		ResultStatus::IoError,
++		-systemError,
++		bytesWritten,
++		action + ": " + std::to_string(systemError)
++	};
++}
++
++WriteResult PosixWriteTransport::write(
++	const std::string &path, const std::vector<std::uint8_t> &bytes,
++	std::chrono::milliseconds timeout)
++{
++	if (!m_io || path.empty() || path.find("..") != std::string::npos
++	    || bytes.empty() || timeout.count() < 0) {
++		return invalidArgument("invalid write request");
++	}
++
++	const std::string resolved = resolvePath(path);
++	const int fd = m_io->openForWriting(resolved);
++	if (fd < 0)
++		return failIo("open " + resolved, errno);
++
++	WriteResult result;
++	std::size_t offset = 0;
++	const auto deadline =
++		std::chrono::steady_clock::now() + timeout;
++	while (offset < bytes.size()) {
++		const auto now = std::chrono::steady_clock::now();
++		if (now >= deadline) {
++			result = {
++				ResultStatus::Timeout,
++				-ETIMEDOUT,
++				offset,
++				"write timeout"
++			};
++			break;
++		}
++		const auto remaining =
++			std::chrono::duration_cast<std::chrono::milliseconds>(
++				deadline - now);
++		int writable;
++		do {
++			writable = m_io->waitUntilWritable(
++				fd, static_cast<int>(remaining.count()));
++		} while (writable < 0 && errno == EINTR);
++		if (writable == 0) {
++			result = {
++				ResultStatus::Timeout,
++				-ETIMEDOUT,
++				offset,
++				"write timeout"
++			};
++			break;
++		}
++		if (writable < 0) {
++			result = failIo("poll " + resolved, errno, offset);
++			break;
++		}
++
++		long written;
++		do {
++			written = m_io->writeBytes(
++				fd, bytes.data() + offset, bytes.size() - offset);
++		} while (written < 0 && errno == EINTR);
++		if (written > 0) {
++			offset += static_cast<std::size_t>(written);
++			continue;
++		}
++		if (written == 0) {
++			result = {
++				ResultStatus::IoError,
++				-EIO,
++				offset,
++				"zero-length write"
++			};
++			break;
++		}
++		result = failIo("write " + resolved, errno, offset);
++		break;
++	}
++
++	const int closeError = m_io->closeFd(fd);
++	if (closeError != 0 && result.ok()) {
++		const int closeErrno = errno != 0 ? errno : EIO;
++		return failIo("close " + resolved, closeErrno, offset);
++	}
++	if (result.ok()) {
++		result.bytesWritten = offset;
++		return result;
++	}
++	result.bytesWritten = offset;
++	return result;
++}
++
++NanohubMcuBackend::NanohubMcuBackend(
++	Capabilities capabilities,
++	std::shared_ptr<WriteTransport> transport,
++	TraceSink *trace)
++	: m_capabilities(std::move(capabilities))
++	, m_transport(std::move(transport))
++	, m_trace(trace)
++{
++}
++
++WriteResult NanohubMcuBackend::writeRequest(
++	const std::string &operation, const std::string &path,
++	const std::vector<std::uint8_t> &bytes)
++{
++	if (!m_transport)
++		return invalidArgument("write transport unavailable");
++	if (m_trace)
++		m_trace->record({operation, path, bytes});
++	return m_transport->write(
++		path, bytes, m_capabilities.writeTimeout);
++}
++
++std::vector<std::uint8_t> NanohubMcuBackend::request(
++	std::uint8_t sensorType,
++	const std::vector<std::uint8_t> &payload) const
++{
++	std::vector<std::uint8_t> bytes;
++	bytes.reserve(20 + payload.size());
++	appendLittleEndian(&bytes, m_capabilities.configEvent, 4);
++	appendLittleEndian(&bytes, m_capabilities.configLatency, 8);
++	appendLittleEndian(&bytes, m_capabilities.configRate, 4);
++	bytes.push_back(sensorType);
++	bytes.push_back(3);
++	appendLittleEndian(&bytes, 0, 2);
++	bytes.insert(bytes.end(), payload.begin(), payload.end());
++	return bytes;
++}
++
++WriteResult NanohubMcuBackend::syncTime(const TimeState &time)
++{
++	std::vector<std::uint8_t> payload;
++	appendLittleEndian(&payload, time.unixSeconds, 8);
++	appendLittleEndian(
++		&payload, static_cast<std::uint32_t>(time.utcOffsetSeconds), 4);
++	appendLittleEndian(&payload, time.twentyFourHour ? 1 : 0, 4);
++	return writeRequest(
++		"sync_time",
++		m_capabilities.nanohubDevice,
++		request(m_capabilities.timeSensorType, payload));
++}
++
++WriteResult NanohubMcuBackend::enableHeartRate(bool enabled)
++{
++	return setCustomCommand(
++		m_capabilities.heartRateCommand, enabled);
++}
++
++WriteResult NanohubMcuBackend::enableMotion(bool enabled)
++{
++	return setCustomCommand(m_capabilities.motionCommand, enabled);
++}
++
++WriteResult NanohubMcuBackend::enableStepCounter(bool enabled)
++{
++	return setCustomCommand(
++		m_capabilities.stepCounterCommand, enabled);
++}
++
++WriteResult NanohubMcuBackend::setCustomCommand(
++	std::uint8_t command, bool enabled)
++{
++	if (command != m_capabilities.heartRateCommand
++	    && command != m_capabilities.motionCommand
++	    && command != m_capabilities.stepCounterCommand) {
++		return safetyViolation(
++			"custom command is not an approved sensor operation");
++	}
++	return writeRequest(
++		command == m_capabilities.heartRateCommand
++			? "heart_rate"
++			: command == m_capabilities.motionCommand
++				? "motion"
++				: "step_counter",
++		m_capabilities.nanohubDevice,
++		request(
++			m_capabilities.customSensorType,
++			{command, static_cast<std::uint8_t>(enabled ? 1 : 0)}));
++}
++
++WriteResult NanohubMcuBackend::setLcdMutex(bool locked)
++{
++	if (m_capabilities.lcdMutexPath.empty())
++		return {
++			ResultStatus::NotSupported,
++			-ENOTSUP,
++			0,
++			"lcd mutex path unavailable"
++		};
++	return writeRequest(
++		"lcd_mutex",
++		m_capabilities.lcdMutexPath,
++		{static_cast<std::uint8_t>(locked ? '1' : '0'), 0, 0, 0});
++}
++
++bool NanohubMcuBackend::safeMode(int mode) const
++{
++	return std::find(
++		m_capabilities.safeModes.begin(),
++		m_capabilities.safeModes.end(),
++		mode) != m_capabilities.safeModes.end();
++}
++
++WriteResult NanohubMcuBackend::setMode(int mode)
++{
++	if (!safeMode(mode))
++		return safetyViolation("display mode is not explicitly safe");
++	return writeRequest(
++		"lcd_mode",
++		m_capabilities.modePath,
++		{static_cast<std::uint8_t>('0' + mode), 0, 0, 0});
++}
++
++WriteResult NanohubMcuBackend::prepareTimepiece()
++{
++	return {
++		ResultStatus::NotSupported,
++		-ENOTSUP,
++		0,
++		"native backend cannot prepare timepiece mode"
++	};
++}
++
++} // namespace AsteroidOS::Lcd::Nanohub
+diff --git i/src/nanohub-mcu.h w/src/nanohub-mcu.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d2bf1f20a30b5c0ff9345dced56db336c07c4c3
+--- /dev/null
++++ w/src/nanohub-mcu.h
+@@ -0,0 +1,142 @@
++#ifndef ASTEROIDOS_NANOHUB_MCU_H
++#define ASTEROIDOS_NANOHUB_MCU_H
++
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <vector>
++
++namespace AsteroidOS::Lcd::Nanohub {
++
++enum class ResultStatus {
++	Ok,
++	InvalidArgument,
++	IoError,
++	Timeout,
++	NotSupported,
++	SafetyViolation
++};
++
++struct WriteResult {
++	ResultStatus status = ResultStatus::Ok;
++	int errorCode = 0;
++	std::size_t bytesWritten = 0;
++	std::string message;
++
++	bool ok() const;
++};
++
++struct WriteIo {
++	virtual ~WriteIo() = default;
++	virtual int openForWriting(const std::string &path) = 0;
++	virtual long writeBytes(int fd, const std::uint8_t *data,
++	                        std::size_t size) = 0;
++	virtual int waitUntilWritable(int fd, int timeoutMs) = 0;
++	virtual int closeFd(int fd) = 0;
++};
++
++class PosixWriteIo final : public WriteIo {
++public:
++	int openForWriting(const std::string &path) override;
++	long writeBytes(int fd, const std::uint8_t *data,
++	                std::size_t size) override;
++	int waitUntilWritable(int fd, int timeoutMs) override;
++	int closeFd(int fd) override;
++};
++
++class WriteTransport {
++public:
++	virtual ~WriteTransport() = default;
++	virtual WriteResult write(
++		const std::string &path, const std::vector<std::uint8_t> &bytes,
++		std::chrono::milliseconds timeout) = 0;
++};
++
++class PosixWriteTransport final : public WriteTransport {
++public:
++	explicit PosixWriteTransport(
++		std::string fileRoot = {},
++		std::unique_ptr<WriteIo> io = std::make_unique<PosixWriteIo>());
++
++	WriteResult write(
++		const std::string &path, const std::vector<std::uint8_t> &bytes,
++		std::chrono::milliseconds timeout) override;
++
++private:
++	std::string resolvePath(const std::string &path) const;
++	WriteResult failIo(const std::string &action, int systemError,
++	                   std::size_t bytesWritten = 0) const;
++
++	std::string m_fileRoot;
++	std::unique_ptr<WriteIo> m_io;
++};
++
++struct Capabilities {
++	std::string nanohubDevice;
++	std::string modePath;
++	std::string lcdMutexPath;
++	std::vector<int> safeModes;
++	std::uint32_t configEvent = 0x00000300;
++	std::uint64_t configLatency = 0;
++	std::uint32_t configRate = 0xfffffc00U;
++	std::uint8_t timeSensorType = 85;
++	std::uint8_t customSensorType = 89;
++	std::uint8_t heartRateCommand = 2;
++	std::uint8_t motionCommand = 3;
++	std::uint8_t stepCounterCommand = 4;
++	std::chrono::milliseconds writeTimeout{1000};
++};
++
++struct TimeState {
++	std::uint64_t unixSeconds = 0;
++	std::int32_t utcOffsetSeconds = 0;
++	bool twentyFourHour = false;
++};
++
++struct TraceEvent {
++	std::string operation;
++	std::string path;
++	std::vector<std::uint8_t> bytes;
++};
++
++class TraceSink {
++public:
++	virtual ~TraceSink() = default;
++	virtual void record(const TraceEvent &event) = 0;
++};
++
++class NanohubMcuBackend {
++public:
++	NanohubMcuBackend(
++		Capabilities capabilities,
++		std::shared_ptr<WriteTransport> transport,
++		TraceSink *trace = nullptr);
++
++	WriteResult syncTime(const TimeState &time);
++	WriteResult enableHeartRate(bool enabled);
++	WriteResult enableMotion(bool enabled);
++	WriteResult enableStepCounter(bool enabled);
++	WriteResult setCustomCommand(std::uint8_t command, bool enabled);
++	WriteResult setLcdMutex(bool locked);
++	WriteResult setMode(int mode);
++	WriteResult prepareTimepiece();
++
++private:
++	WriteResult writeRequest(
++		const std::string &operation, const std::string &path,
++		const std::vector<std::uint8_t> &bytes);
++	std::vector<std::uint8_t> request(
++		std::uint8_t sensorType,
++		const std::vector<std::uint8_t> &payload) const;
++	bool safeMode(int mode) const;
++
++	Capabilities m_capabilities;
++	std::shared_ptr<WriteTransport> m_transport;
++	TraceSink *m_trace;
++};
++
++} // namespace AsteroidOS::Lcd::Nanohub
++
++#endif // ASTEROIDOS_NANOHUB_MCU_H
+diff --git i/tests/catfish-live-guard.sh w/tests/catfish-live-guard.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..a5e0dbedb93edc1ca854728bef1b9a658bc0f111
+--- /dev/null
++++ w/tests/catfish-live-guard.sh
+@@ -0,0 +1,170 @@
++#!/usr/bin/env bash
++set -Eeuo pipefail
++umask 077
++
++readonly max_log_bytes=1048576
++transport=
++serial=
++target=
++operation=
++log_path=
++human_present=0
++charger_connected=0
++recovery_ready=0
++exclusive_job=0
++display_recovery_rehearsed=0
++
++usage() {
++    cat <<'EOF'
++Usage:
++  catfish-live-guard.sh --transport adb|ssh|fake \
++    --serial SERIAL --target TARGET --operation OP --log ABSOLUTE_PATH \
++    --human-present --charger-connected --recovery-ready --exclusive-job \
++    [--display-recovery-rehearsed]
++
++Allowed operations:
++  sync-time enable-stepcounter disable-stepcounter
++  enable-heartrate disable-heartrate enable-motion disable-motion
++  lcd-mutex-on lcd-mutex-off lcd-mode-ambient lcd-mode-normal
++
++The log path must not exist. One accepted operation is executed at a time.
++EOF
++}
++
++fail() {
++    printf 'guard rejected: %s\n' "$*" >&2
++    exit 2
++}
++
++while (($#)); do
++    case "$1" in
++        --transport|--serial|--target|--operation|--log)
++            (($# >= 2)) || fail "$1 requires a value"
++            case "$1" in
++                --transport) transport=$2 ;;
++                --serial) serial=$2 ;;
++                --target) target=$2 ;;
++                --operation) operation=$2 ;;
++                --log) log_path=$2 ;;
++            esac
++            shift 2
++            ;;
++        --human-present) human_present=1; shift ;;
++        --charger-connected) charger_connected=1; shift ;;
++        --recovery-ready) recovery_ready=1; shift ;;
++        --exclusive-job) exclusive_job=1; shift ;;
++        --display-recovery-rehearsed)
++            display_recovery_rehearsed=1
++            shift
++            ;;
++        -h|--help) usage; exit 0 ;;
++        *) fail "unknown argument: $1" ;;
++    esac
++done
++
++[[ "$transport" =~ ^(adb|ssh|fake)$ ]] ||
++    fail "transport must be adb, ssh or fake"
++[[ "$serial" =~ ^[A-Za-z0-9._:-]+$ ]] ||
++    fail "serial is missing or unsafe"
++[[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._:@-]*$ ]] ||
++    fail "target is missing or unsafe"
++[[ "$log_path" == /* ]] || fail "log path must be absolute"
++[[ ! -e "$log_path" && ! -L "$log_path" ]] ||
++    fail "log path already exists"
++[[ -d "$(dirname -- "$log_path")" ]] ||
++    fail "log parent is missing"
++((human_present)) || fail "human must be physically present"
++((charger_connected)) || fail "charger must be connected"
++((recovery_ready)) || fail "remote recovery channel must be ready"
++((exclusive_job)) || fail "no other watch write job is permitted"
++
++case "$operation" in
++    sync-time) lcd_flag=--sync-time ;;
++    enable-stepcounter) lcd_flag=--enable-stepcounter ;;
++    disable-stepcounter) lcd_flag=--disable-stepcounter ;;
++    enable-heartrate) lcd_flag=--enable-heartrate ;;
++    disable-heartrate) lcd_flag=--disable-heartrate ;;
++    enable-motion) lcd_flag=--enable-motion ;;
++    disable-motion) lcd_flag=--disable-motion ;;
++    lcd-mutex-on) lcd_flag=--lcd-mutex-on ;;
++    lcd-mutex-off) lcd_flag=--lcd-mutex-off ;;
++    lcd-mode-ambient) lcd_flag=--lcd-ambient-mode ;;
++    lcd-mode-normal) lcd_flag=--lcd-normal-mode ;;
++    *) fail "operation is outside the native allowlist: $operation" ;;
++esac
++
++case "$operation" in
++    lcd-mutex-*|lcd-mode-*)
++        ((display_recovery_rehearsed)) ||
++            fail "display recovery rehearsal is required"
++        ;;
++esac
++
++lock_dir="${XDG_RUNTIME_DIR:-/tmp}"
++lock_path="$lock_dir/catfish-live-guard-$serial.lock"
++[[ ! -L "$lock_path" ]] || fail "guard lock path is a symlink"
++command -v flock >/dev/null || fail "flock is unavailable"
++exec 9>"$lock_path"
++flock -n 9 || fail "another guarded Catfish operation is active"
++
++case "$transport" in
++    adb)
++        command -v adb >/dev/null || fail "adb is unavailable"
++        [[ "$(adb -s "$serial" get-state 2>/dev/null)" == "device" ]] ||
++            fail "serial is not in device state"
++        [[ "$(adb -s "$serial" get-serialno 2>/dev/null)" == "$serial" ]] ||
++            fail "ADB serial readback differs"
++        hash_command=(adb -s "$serial" shell sha256sum /usr/bin/lcd-tools)
++        operation_command=(
++            adb -s "$serial" shell env LCD_TOOLS_NATIVE_NANOHUB=1
++            /usr/bin/lcd-tools "$lcd_flag"
++        )
++        ;;
++    ssh)
++        command -v ssh >/dev/null || fail "ssh is unavailable"
++        identity="$(ssh "$target" cat /proc/cmdline 2>/dev/null)" ||
++            fail "SSH identity check failed"
++        [[ "$identity" == *"androidboot.serialno=$serial"* ]] ||
++            fail "SSH watch serial differs"
++        hash_command=(ssh "$target" sha256sum /usr/bin/lcd-tools)
++        operation_command=(
++            ssh "$target" env LCD_TOOLS_NATIVE_NANOHUB=1
++            /usr/bin/lcd-tools "$lcd_flag"
++        )
++        ;;
++    fake)
++        hash_command=(printf '%s\n' 'synthetic-lcd-tools-hash  /usr/bin/lcd-tools')
++        operation_command=(
++            printf '%s\n'
++            "synthetic-operation $operation serial=$serial"
++        )
++        ;;
++esac
++
++tmp="${log_path}.tmp.$$"
++(set -o noclobber; : >"$tmp") 2>/dev/null ||
++    fail "cannot exclusively create temporary log"
++trap 'rm -f -- "$tmp"' EXIT
++
++{
++    printf 'serial=%s\n' "$serial"
++    printf 'transport=%s\n' "$transport"
++    printf 'operation=%s\n' "$operation"
++    printf 'mode_readback=unavailable\n'
++    printf 'started_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
++    "${hash_command[@]}"
++    set +e
++    timeout --kill-after=2 30 "${operation_command[@]}"
++    result=$?
++    set -e
++    printf 'result=%s\n' "$result"
++} >"$tmp" 2>&1
++
++bytes="$(stat -c '%s' "$tmp")"
++((bytes <= max_log_bytes)) ||
++    fail "operation output exceeded ${max_log_bytes} bytes"
++mv -n -- "$tmp" "$log_path"
++[[ ! -e "$tmp" && -f "$log_path" ]] ||
++    fail "log publication failed"
++trap - EXIT
++exit "$result"
+diff --git i/tests/nanohub-mcu-test.cpp w/tests/nanohub-mcu-test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bee484a2e1d04025a63f0947fc9d9982b9ce9a1
+--- /dev/null
++++ w/tests/nanohub-mcu-test.cpp
+@@ -0,0 +1,339 @@
++#include "nanohub-mcu.h"
++
++#include <cerrno>
++#include <cstdint>
++#include <cstdlib>
++#include <iostream>
++#include <memory>
++#include <string>
++#include <vector>
++
++using AsteroidOS::Lcd::Nanohub::Capabilities;
++using AsteroidOS::Lcd::Nanohub::NanohubMcuBackend;
++using AsteroidOS::Lcd::Nanohub::PosixWriteTransport;
++using AsteroidOS::Lcd::Nanohub::ResultStatus;
++using AsteroidOS::Lcd::Nanohub::TraceEvent;
++using AsteroidOS::Lcd::Nanohub::TraceSink;
++using AsteroidOS::Lcd::Nanohub::WriteIo;
++using AsteroidOS::Lcd::Nanohub::WriteResult;
++using AsteroidOS::Lcd::Nanohub::WriteTransport;
++
++namespace {
++
++void require(bool condition, const std::string &message)
++{
++	if (!condition) {
++		std::cerr << "FAIL: " << message << '\n';
++		std::exit(1);
++	}
++}
++
++class RecordingTransport final : public WriteTransport {
++public:
++	WriteResult write(
++		const std::string &path,
++		const std::vector<std::uint8_t> &bytes,
++		std::chrono::milliseconds) override
++	{
++		paths.push_back(path);
++		requests.push_back(bytes);
++		return result;
++	}
++
++	std::vector<std::string> paths;
++	std::vector<std::vector<std::uint8_t>> requests;
++	WriteResult result;
++};
++
++class RecordingTrace final : public TraceSink {
++public:
++	void record(const TraceEvent &event) override
++	{
++		events.push_back(event);
++	}
++
++	std::vector<TraceEvent> events;
++};
++
++Capabilities capabilities()
++{
++	Capabilities result;
++	result.nanohubDevice = "/dev/nanohub";
++	result.modePath = "/sys/class/nanohub/nanohub/mode";
++	result.lcdMutexPath = "/sys/class/nanohub/nanohub/lcd_mutex";
++	result.safeModes = {2, 3};
++	return result;
++}
++
++void requireBytes(
++	const std::vector<std::uint8_t> &actual,
++	std::initializer_list<int> expected,
++	const std::string &message)
++{
++	require(actual.size() == expected.size(), message + " size");
++	std::size_t index = 0;
++	for (int value : expected) {
++		require(
++			actual[index] == static_cast<std::uint8_t>(value),
++			message + " byte " + std::to_string(index));
++		++index;
++	}
++}
++
++void testExactRequestsAndTrace()
++{
++	auto transport = std::make_shared<RecordingTransport>();
++	RecordingTrace trace;
++	NanohubMcuBackend backend(capabilities(), transport, &trace);
++
++	require(backend.syncTime({
++		1700000000ULL, 19800, true
++	}).ok(), "time write succeeds");
++	requireBytes(
++		transport->requests.back(),
++		{
++			0x00, 0x03, 0x00, 0x00,
++			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++			0x00, 0xfc, 0xff, 0xff,
++			0x55, 0x03, 0x00, 0x00,
++			0x00, 0xf1, 0x53, 0x65, 0x00, 0x00, 0x00, 0x00,
++			0x58, 0x4d, 0x00, 0x00,
++			0x01, 0x00, 0x00, 0x00
++		},
++		"time request");
++	require(
++		trace.events.size() == 1
++			&& trace.events[0].operation == "sync_time",
++		"time trace");
++	require(
++		trace.events[0].bytes == transport->requests.back(),
++		"time trace bytes");
++	require(backend.syncTime({
++		1700000001ULL,
++		static_cast<std::int32_t>(-18000),
++		false
++	}).ok(), "12-hour time write succeeds");
++	requireBytes(
++		transport->requests.back(),
++		{
++			0x00, 0x03, 0x00, 0x00,
++			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++			0x00, 0xfc, 0xff, 0xff,
++			0x55, 0x03, 0x00, 0x00,
++			0x01, 0xf1, 0x53, 0x65, 0x00, 0x00, 0x00, 0x00,
++			0xb0, 0xb9, 0xff, 0xff,
++			0x00, 0x00, 0x00, 0x00
++		},
++		"12-hour time request");
++
++	require(backend.enableHeartRate(true).ok(), "heart rate write");
++	requireBytes(
++		transport->requests.back(),
++		{
++			0x00, 0x03, 0x00, 0x00,
++			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++			0x00, 0xfc, 0xff, 0xff,
++			0x59, 0x03, 0x00, 0x00,
++			0x02, 0x01
++		},
++		"heart rate request");
++	require(backend.enableMotion(false).ok(), "motion write");
++	requireBytes(
++		transport->requests.back(),
++		{
++			0x00, 0x03, 0x00, 0x00,
++			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++			0x00, 0xfc, 0xff, 0xff,
++			0x59, 0x03, 0x00, 0x00,
++			0x03, 0x00
++		},
++		"motion request");
++	require(backend.enableStepCounter(true).ok(), "step write");
++	requireBytes(
++		transport->requests.back(),
++		{
++			0x00, 0x03, 0x00, 0x00,
++			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++			0x00, 0xfc, 0xff, 0xff,
++			0x59, 0x03, 0x00, 0x00,
++			0x04, 0x01
++		},
++		"step request");
++}
++
++void testSysfsAndSafety()
++{
++	auto transport = std::make_shared<RecordingTransport>();
++	NanohubMcuBackend backend(capabilities(), transport);
++	require(backend.setLcdMutex(true).ok(), "lcd mutex write");
++	requireBytes(
++		transport->requests.back(), {'1', 0, 0, 0},
++		"lcd mutex request");
++	require(backend.setMode(2).ok(), "mode two write");
++	requireBytes(
++		transport->requests.back(), {'2', 0, 0, 0},
++		"mode two request");
++	require(backend.setMode(3).ok(), "mode three write");
++	requireBytes(
++		transport->requests.back(), {'3', 0, 0, 0},
++		"mode three request");
++
++	for (int mode = -1; mode <= 20; ++mode) {
++		if (mode == 2 || mode == 3)
++			continue;
++		require(
++			backend.setMode(mode).status
++				== ResultStatus::SafetyViolation,
++			"unsafe mode blocked " + std::to_string(mode));
++	}
++	for (std::uint8_t command : {0, 1, 5, 255}) {
++		require(
++			backend.setCustomCommand(command, true).status
++				== ResultStatus::SafetyViolation,
++			"unsafe custom command blocked");
++	}
++	require(
++		backend.prepareTimepiece().status
++			== ResultStatus::NotSupported,
++		"prepare-timepiece blocked");
++	require(
++		transport->requests.size() == 3,
++		"blocked operations perform no write");
++}
++
++class ScriptedIo final : public WriteIo {
++public:
++	int openForWriting(const std::string &path) override
++	{
++		paths.push_back(path);
++		return openFd;
++	}
++
++	long writeBytes(
++		int, const std::uint8_t *data, std::size_t size) override
++	{
++		if (!writeResults.empty()) {
++			const long result = writeResults.front();
++			writeResults.erase(writeResults.begin());
++			if (result > 0) {
++				const auto count = static_cast<std::size_t>(result);
++				written.insert(
++					written.end(), data, data + std::min(count, size));
++				return static_cast<long>(std::min(count, size));
++			}
++			errno = result == -2 ? ETIMEDOUT : EIO;
++			return -1;
++		}
++		written.insert(written.end(), data, data + size);
++		return static_cast<long>(size);
++	}
++
++	int waitUntilWritable(int, int) override
++	{
++		return pollResult;
++	}
++
++	int closeFd(int) override
++	{
++		++closeCount;
++		return closeResult;
++	}
++
++	std::string lastPath() const
++	{
++		return paths.empty() ? std::string() : paths.back();
++	}
++
++	std::vector<long> writeResults;
++	std::vector<std::string> paths;
++	std::vector<std::uint8_t> written;
++	int openFd = 17;
++	int pollResult = 1;
++	int closeResult = 0;
++	int closeCount = 0;
++};
++
++void testPosixShortWriteAndFileRoot()
++{
++	auto io = std::make_unique<ScriptedIo>();
++	ScriptedIo *raw = io.get();
++	raw->writeResults = {3, 2};
++	PosixWriteTransport transport("/tmp/test-root", std::move(io));
++	const std::vector<std::uint8_t> request = {1, 2, 3, 4, 5};
++	const WriteResult result = transport.write(
++		"/dev/nanohub", request, std::chrono::milliseconds(50));
++	require(result.ok(), "short write completes");
++	require(result.bytesWritten == request.size(), "short write count");
++	require(raw->written == request, "short write bytes");
++	require(
++		raw->lastPath() == "/tmp/test-root/dev/nanohub",
++		"file root prefixes path");
++	require(raw->closeCount == 1, "short write closes");
++}
++
++void testPosixErrorsAndTimeouts()
++{
++	{
++		auto io = std::make_unique<ScriptedIo>();
++		ScriptedIo *raw = io.get();
++		raw->pollResult = 0;
++		PosixWriteTransport transport({}, std::move(io));
++		const WriteResult result = transport.write(
++			"/dev/nanohub", {1},
++			std::chrono::milliseconds(10));
++		require(result.status == ResultStatus::Timeout, "timeout result");
++		require(raw->closeCount == 1, "timeout closes");
++	}
++	{
++		auto io = std::make_unique<ScriptedIo>();
++		ScriptedIo *raw = io.get();
++		raw->writeResults = {-1};
++		PosixWriteTransport transport({}, std::move(io));
++		const WriteResult result = transport.write(
++			"/dev/nanohub", {1},
++			std::chrono::milliseconds(50));
++		require(result.status == ResultStatus::IoError, "write error");
++		require(raw->closeCount == 1, "write error closes");
++	}
++	{
++		auto io = std::make_unique<ScriptedIo>();
++		ScriptedIo *raw = io.get();
++		raw->openFd = -1;
++		errno = EACCES;
++		PosixWriteTransport transport({}, std::move(io));
++		const WriteResult result = transport.write(
++			"/dev/nanohub", {1},
++			std::chrono::milliseconds(50));
++		require(
++			result.status == ResultStatus::IoError
++				&& result.errorCode == -EACCES,
++			"open error");
++		require(raw->closeCount == 0, "open error does not close");
++	}
++	{
++		auto io = std::make_unique<ScriptedIo>();
++		ScriptedIo *raw = io.get();
++		raw->closeResult = -1;
++		PosixWriteTransport transport({}, std::move(io));
++		errno = 0;
++		const WriteResult result = transport.write(
++			"/dev/nanohub", {1},
++			std::chrono::milliseconds(50));
++		require(
++			result.status == ResultStatus::IoError
++				&& result.errorCode == -EIO,
++			"close error");
++	}
++}
++
++} // namespace
++
++int main()
++{
++	testExactRequestsAndTrace();
++	testSysfsAndSafety();
++	testPosixShortWriteAndFileRoot();
++	testPosixErrorsAndTimeouts();
++	std::cout << "Nanohub MCU protocol tests passed\n";
++	return 0;
++}
+diff --git i/tests/nanohub-trace-fixture.cpp w/tests/nanohub-trace-fixture.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2501b9f5ad1a83e1f8b34468fc9be62777d94bc
+--- /dev/null
++++ w/tests/nanohub-trace-fixture.cpp
+@@ -0,0 +1,57 @@
++#include "nanohub-mcu.h"
++
++#include <iomanip>
++#include <iostream>
++#include <vector>
++
++using AsteroidOS::Lcd::Nanohub::NanohubMcuBackend;
++using AsteroidOS::Lcd::Nanohub::Capabilities;
++using AsteroidOS::Lcd::Nanohub::TraceEvent;
++using AsteroidOS::Lcd::Nanohub::TraceSink;
++using AsteroidOS::Lcd::Nanohub::WriteResult;
++using AsteroidOS::Lcd::Nanohub::WriteTransport;
++
++namespace {
++
++class DiscardTransport final : public WriteTransport {
++public:
++	WriteResult write(
++		const std::string &, const std::vector<std::uint8_t> &bytes,
++		std::chrono::milliseconds) override
++	{
++		return {{}, 0, bytes.size(), {}};
++	}
++};
++
++class StdoutTrace final : public TraceSink {
++public:
++	void record(const TraceEvent &event) override
++	{
++		std::cout << event.operation << " path=" << event.path << " bytes=";
++		for (std::uint8_t byte : event.bytes)
++			std::cout << std::hex << std::setfill('0') << std::setw(2)
++			          << static_cast<unsigned int>(byte);
++		std::cout << std::dec << '\n';
++	}
++};
++
++} // namespace
++
++int main(int argc, char **argv)
++{
++	const bool trace =
++		argc == 2 && std::string(argv[1]) == "--trace";
++	StdoutTrace sink;
++	Capabilities capabilities;
++	capabilities.nanohubDevice = "/fixture/dev/nanohub";
++	capabilities.safeModes = {2, 3};
++	NanohubMcuBackend backend(
++		capabilities,
++		std::make_shared<DiscardTransport>(),
++		trace ? static_cast<TraceSink *>(&sink) : nullptr);
++	backend.syncTime({1700000000ULL, 19800, true});
++	backend.enableHeartRate(true);
++	backend.enableMotion(false);
++	backend.enableStepCounter(true);
++	return 0;
++}
+diff --git i/tests/run-catfish-live-guard-tests.sh w/tests/run-catfish-live-guard-tests.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..80860989f191fc9961058640ae0fa3391de812f4
+--- /dev/null
++++ w/tests/run-catfish-live-guard-tests.sh
+@@ -0,0 +1,57 @@
++#!/usr/bin/env bash
++set -Eeuo pipefail
++
++repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
++guard="$repo_root/tests/catfish-live-guard.sh"
++test_root="$(mktemp -d)"
++trap 'rm -rf -- "$test_root"' EXIT
++
++common=(
++    --transport fake
++    --serial CATFISH123
++    --target fixture
++    --human-present
++    --charger-connected
++    --recovery-ready
++    --exclusive-job
++)
++
++"$guard" "${common[@]}" \
++    --operation sync-time \
++    --log "$test_root/sync.log"
++grep -q '^operation=sync-time$' "$test_root/sync.log"
++grep -q 'synthetic-operation sync-time serial=CATFISH123' \
++    "$test_root/sync.log"
++
++if "$guard" "${common[@]}" \
++        --operation prepare-timepiece \
++        --log "$test_root/unsafe.log" \
++        2>/dev/null; then
++    echo "unsafe operation unexpectedly accepted" >&2
++    exit 1
++fi
++test ! -e "$test_root/unsafe.log"
++
++if "$guard" "${common[@]}" \
++        --operation mode \
++        --log "$test_root/raw-mode.log" \
++        2>/dev/null; then
++    echo "raw mode unexpectedly accepted" >&2
++    exit 1
++fi
++test ! -e "$test_root/raw-mode.log"
++
++if "$guard" "${common[@]}" \
++        --operation lcd-mode-ambient \
++        --log "$test_root/no-rehearsal.log" \
++        2>/dev/null; then
++    echo "display operation without recovery rehearsal accepted" >&2
++    exit 1
++fi
++test ! -e "$test_root/no-rehearsal.log"
++
++"$guard" "${common[@]}" \
++    --display-recovery-rehearsed \
++    --operation lcd-mode-ambient \
++    --log "$test_root/mode.log"
++grep -q '^operation=lcd-mode-ambient$' "$test_root/mode.log"
+diff --git i/tests/run-nanohub-tests.sh w/tests/run-nanohub-tests.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..9b75c4b867c9ce09fc0f4e73cbbc0db06abc621b
+--- /dev/null
++++ w/tests/run-nanohub-tests.sh
+@@ -0,0 +1,36 @@
++#!/usr/bin/env bash
++set -Eeuo pipefail
++
++repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
++output_dir="${TMPDIR:-/tmp}/lcd-tools-nanohub-tests.$$"
++trap 'rm -rf -- "$output_dir"' EXIT
++mkdir -m 0700 -- "$output_dir"
++
++c++ -std=c++20 -Wall -Wextra -Werror -pedantic \
++	-I"$repo_root/src" \
++	"$repo_root/src/nanohub-mcu.cpp" \
++	"$repo_root/tests/nanohub-mcu-test.cpp" \
++	-o "$output_dir/nanohub-mcu-test"
++"$output_dir/nanohub-mcu-test"
++
++c++ -std=c++20 -Wall -Wextra -Werror -pedantic \
++	-I"$repo_root/src" \
++	"$repo_root/src/nanohub-mcu.cpp" \
++	"$repo_root/tests/nanohub-trace-fixture.cpp" \
++	-o "$output_dir/nanohub-trace-fixture"
++test -z "$("$output_dir/nanohub-trace-fixture")"
++"$output_dir/nanohub-trace-fixture" --trace |
++	grep -q '^sync_time path=/fixture/dev/nanohub bytes='
++
++! grep -Eq 'O_RDONLY|pread[[:space:]]*[(]|::read[[:space:]]*[(]' \
++	"$repo_root/src/nanohub-mcu.cpp" \
++	"$repo_root/src/nanohub-mcu.h"
++! grep -Eiq 'loadswitch|custom_flash|firmware|wipe' \
++	"$repo_root/src/nanohub-mcu.cpp" \
++	"$repo_root/src/nanohub-mcu.h"
++grep -q 'LCD_TOOLS_NATIVE_NANOHUB' \
++	"$repo_root/src/catfish-tools.cpp"
++! grep -Rq 'LCD_TOOLS_NATIVE_NANOHUB=1' \
++	"$repo_root/systemd"
++
++"$repo_root/tests/run-catfish-live-guard-tests.sh"

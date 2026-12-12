@@ -1,0 +1,63 @@
+From: BolideOS <noreply@bolideos.org>
+Date: Fri, 11 Dec 2026 12:30:00 -0800
+Subject: [PATCH] ANDROID: binder: refuse BINDER_SET_CONTEXT_MGR_EXT security
+ context when no LSM provides one
+
+The Android 9 servicemanager and hwservicemanager first call
+BINDER_SET_CONTEXT_MGR_EXT with FLAT_BINDER_FLAG_TXN_SECURITY_CTX and fall
+back to BINDER_SET_CONTEXT_MGR when it fails. The previous vendor binder did
+not implement the extended ioctl, so the fallback was always taken.
+
+The android-4.9-q binder implements it. Beluga boots with SELinux disabled
+(CONFIG_SECURITY_SELINUX_BOOTPARAM_VALUE=0), so security_secid_to_secctx()
+returns -EOPNOTSUPP and every transaction to the context manager fails with
+BR_FAILED_REPLY. configstore, gralloc, hwcomposer and the sensor HAL then
+cannot register and abort.
+
+Fail the extended ioctl with -EOPNOTSUPP when no LSM can supply a context so
+userspace takes the same fallback as before. Kernels with a working LSM are
+unaffected.
+
+Upstream-Status: Inappropriate [Bolide non-SELinux configuration]
+---
+
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -4904,6 +4904,25 @@
+ 	return ret;
+ }
+ 
++/*
++ * A context manager that asks for BR_TRANSACTION_SEC_CTX makes every
++ * transaction to it fail with -EOPNOTSUPP when no LSM can map a secid to a
++ * context. Refuse such a request so userspace falls back to the plain
++ * BINDER_SET_CONTEXT_MGR.
++ */
++static bool binder_secctx_supported(void)
++{
++	u32 secid;
++	u32 len;
++	char *ctx;
++
++	security_task_getsecid(current, &secid);
++	if (security_secid_to_secctx(secid, &ctx, &len))
++		return false;
++	security_release_secctx(ctx, len);
++	return true;
++}
++
+ static int binder_ioctl_set_ctx_mgr(struct file *filp,
+ 				    struct flat_binder_object *fbo)
+ {
+@@ -5063,6 +5082,11 @@
+ 			ret = -EINVAL;
+ 			goto err;
+ 		}
++		if ((fbo.flags & FLAT_BINDER_FLAG_TXN_SECURITY_CTX) &&
++		    !binder_secctx_supported()) {
++			ret = -EOPNOTSUPP;
++			goto err;
++		}
+ 		ret = binder_ioctl_set_ctx_mgr(filp, &fbo);
+ 		if (ret)
+ 			goto err;

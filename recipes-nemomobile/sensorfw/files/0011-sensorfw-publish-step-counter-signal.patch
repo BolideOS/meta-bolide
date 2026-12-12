@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Thu, 26 Nov 2026 14:45:00 -0800
+Subject: [PATCH] sensorfw: publish fresh step counter events
+
+Relay the already-declared StepCounterChanged D-Bus signal when the
+timestamped hardware counter actually changes. This preserves event-driven
+delivery without a polling cadence and lets a connected powerd commit the
+new counter after wake.
+
+Upstream-Status: Pending
+
+---
+ sensors/stepcountersensor/stepcountersensor.cpp   | 1 +
+ sensors/stepcountersensor/stepcountersensor_a.cpp | 2 ++
+ 2 files changed, 3 insertions(+)
+
+diff --git a/sensors/stepcountersensor/stepcountersensor.cpp b/sensors/stepcountersensor/stepcountersensor.cpp
+--- a/sensors/stepcountersensor/stepcountersensor.cpp
++++ b/sensors/stepcountersensor/stepcountersensor.cpp
+@@ -121,5 +121,6 @@ void StepCounterSensorChannel::emitData(const TimedUnsigned& value)
+     if (changed) {
+ 
+         writeToClients((const void*)(&value), sizeof(value));
++        emit StepCounterChanged(Unsigned(value));
+     }
+ }
+diff --git a/sensors/stepcountersensor/stepcountersensor_a.cpp b/sensors/stepcountersensor/stepcountersensor_a.cpp
+--- a/sensors/stepcountersensor/stepcountersensor_a.cpp
++++ b/sensors/stepcountersensor/stepcountersensor_a.cpp
+@@ -30,6 +30,8 @@
+ StepCounterSensorChannelAdaptor::StepCounterSensorChannelAdaptor(QObject* parent) :
+     AbstractSensorChannelAdaptor(parent)
+ {
++    connect(parent, SIGNAL(StepCounterChanged(Unsigned)),
++            this, SIGNAL(StepCounterChanged(Unsigned)));
+ }
+ 
+ Unsigned StepCounterSensorChannelAdaptor::steps() const
+-- 
+2.49.0

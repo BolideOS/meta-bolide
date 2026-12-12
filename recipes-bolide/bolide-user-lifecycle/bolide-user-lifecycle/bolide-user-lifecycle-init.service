@@ -1,7 +1,7 @@
 [Unit]
 Description=Initialize Bolide user-manager lifecycle policy
-Wants=mce.service
-After=local-fs.target dbus.service systemd-logind.service systemd-user-sessions.service mce.service
+Wants=bolide-powerd.service
+After=local-fs.target dbus.service systemd-logind.service systemd-user-sessions.service bolide-powerd.service
 Conflicts=shutdown.target
 
 [Service]

@@ -10,10 +10,8 @@ DBUS_SEND_BIN=${BOLIDE_DBUS_SEND_BIN:-dbus-send}
 LOGGER_BIN=${BOLIDE_LOGGER_BIN:-logger}
 AUTOSLEEP_FILE=${BOLIDE_AUTOSLEEP_FILE:-/sys/power/autosleep}
 WAKE_LOCK_FILE=${BOLIDE_WAKE_LOCK_FILE:-/sys/power/wake_lock}
-BOLIDE_MCE_RESTART_AFTER_COMPOSITOR_READY=1
 BOLIDE_COMPOSITOR_WAIT_SECONDS=30
-BOLIDE_MCE_LIVENESS_WAIT_SECONDS=15
-BOLIDE_MCE_WAKELOCK_SETTLE_SECONDS=10
+BOLIDE_NATIVE_OWNER_WAIT_SECONDS=30
 
 if [ -r "$POLICY_FILE" ]; then
     . "$POLICY_FILE"
@@ -35,14 +33,15 @@ write_state()
     log_event "state=$state reason=$reason"
 }
 
-mce_ready()
+powerd_ready()
 {
-    "$SYSTEMCTL_BIN" is-active --quiet mce.service &&
+    "$SYSTEMCTL_BIN" is-active --quiet bolide-powerd.service &&
         "$DBUS_SEND_BIN" --system --print-reply --reply-timeout=2000 \
-            --dest=com.nokia.mce \
-            /com/nokia/mce/request \
-            com.nokia.mce.request.get_display_status \
-            >/dev/null 2>&1
+            --dest=org.bolideos.powerd \
+            /org/bolideos/powerd \
+            org.bolideos.powerd.ProfileManager.GetDisplayState \
+            2>/dev/null |
+            grep -q '"state_status":"applied"'
 }
 
 compositor_owned()
@@ -61,17 +60,12 @@ compositor_interface_ready()
         --dest=org.nemomobile.compositor \
         / \
         org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null |
-        grep -q 'org.nemomobile.compositor'
+        grep -q 'org.bolideos.Compositor.Power1'
 }
 
 compositor_ready()
 {
     compositor_owned && compositor_interface_ready
-}
-
-mce_mux_present()
-{
-    [ -r "$WAKE_LOCK_FILE" ] && grep -qw mce_mux "$WAKE_LOCK_FILE"
 }
 
 wait_for_compositor()
@@ -87,27 +81,17 @@ wait_for_compositor()
     compositor_ready
 }
 
-wait_for_mce_liveness()
+wait_for_powerd()
 {
-    local remaining=$BOLIDE_MCE_LIVENESS_WAIT_SECONDS
+    local remaining=$BOLIDE_NATIVE_OWNER_WAIT_SECONDS
     while [ "$remaining" -gt 0 ]; do
-        if mce_ready && compositor_ready; then
+        if powerd_ready && compositor_ready; then
             return 0
         fi
         sleep 1
         remaining=$((remaining - 1))
     done
-    mce_ready && compositor_ready
-}
-
-wait_for_mce_mux_release()
-{
-    local remaining=$BOLIDE_MCE_WAKELOCK_SETTLE_SECONDS
-    while [ "$remaining" -gt 0 ] && mce_mux_present; do
-        sleep 1
-        remaining=$((remaining - 1))
-    done
-    ! mce_mux_present
+    powerd_ready && compositor_ready
 }
 
 write_state starting initializing
@@ -118,20 +102,9 @@ if ! wait_for_compositor; then
     exit 0
 fi
 
-if [ "$BOLIDE_MCE_RESTART_AFTER_COMPOSITOR_READY" -eq 1 ]; then
-    write_state transitioning compositor-ready-restarting-mce
-    if ! "$SYSTEMCTL_BIN" restart mce.service; then
-        write_state faulted mce-restart-failed
-        exit 1
-    fi
-    log_event "mce-restart-requested reason=compositor-ready"
-else
-    write_state transitioning compositor-ready-restart-disabled
-fi
-
-write_state transitioning waiting-for-mce-liveness
-if ! wait_for_mce_liveness; then
-    write_state faulted mce-liveness-timeout
+write_state transitioning waiting-for-native-powerd
+if ! wait_for_powerd; then
+    write_state faulted native-powerd-compositor-timeout
     exit 1
 fi
 
@@ -151,12 +124,4 @@ if [ ! -r "$WAKE_LOCK_FILE" ]; then
     exit 0
 fi
 
-if mce_mux_present; then
-    write_state transitioning mce-live-waiting-for-mce-mux-release
-    if ! wait_for_mce_mux_release; then
-        write_state degraded mce-mux-retained-external-unlock-disabled
-        exit 0
-    fi
-fi
-
-write_state active autosleep-mce-compositor-ready
+write_state active autosleep-native-powerd-compositor-ready

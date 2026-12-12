@@ -5,13 +5,15 @@
 #   sh verify-power-config.sh power-optimize.cfg
 
 config_file=${1:-}
+qualify=0
+[ "${2:-}" = "--qualify-ffs-suspend" ] && qualify=1
 
 if [ -z "$config_file" ] || [ ! -r "$config_file" ]; then
     echo "Usage: $0 KCONFIG_FILE" >&2
     exit 2
 fi
 
-awk '
+awk -v qualify="$qualify" '
 function expect(symbol, value) {
     expected_count++
     expected_symbol[expected_count] = symbol
@@ -82,6 +84,17 @@ BEGIN {
 
 END {
     failed = 0
+
+    # Default-off candidate: production must not have it; a deliberate
+    # qualification build (--qualify-ffs-suspend) must have it.
+    ffs = actual["CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND"]
+    if (qualify && ffs != "y") {
+        print "qualification build requires CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND=y" > "/dev/stderr"
+        failed = 1
+    } else if (!qualify && ffs == "y") {
+        print "CONFIG_BOLIDE_BELUGA_USB_FFS_LPM_ON_BUS_SUSPEND must stay off" > "/dev/stderr"
+        failed = 1
+    }
 
     for (i = 1; i <= expected_count; i++) {
         symbol = expected_symbol[i]

@@ -34,6 +34,9 @@ BOLIDE_USER_RESTORE_SECONDS=60
 BOLIDE_USER_RESTORE_RETRIES=1
 BOLIDE_USER_REQUEST_MAX_AGE_SECONDS=60
 BOLIDE_USER_STOP_GRACE_SECONDS=2
+BOLIDE_USER_CANCEL_UI_SECONDS=5
+BOLIDE_USER_DISPLAY_OFF_SECONDS=60
+BOLIDE_USER_DISPLAY_OFF_RETRY_SECONDS=10
 BOLIDE_USER_CONTROLLER_LOCK_WAIT=${BOLIDE_USER_CONTROLLER_LOCK_WAIT:-450}
 BOLIDE_USER_SHELL_SERVICE=bolide-shell.service
 
@@ -53,7 +56,8 @@ log_event()
     local level=$1
     local event=$2
     local reason=${3:-}
-    "$LOGGER_BIN" -t bolide-user-lifecycle "$level event=$event reason=$reason"
+    "$LOGGER_BIN" -t bolide-user-lifecycle -p "user.$level" \
+        "$level event=$event reason=$reason"
 }
 
 acquire_controller_lock()
@@ -354,6 +358,41 @@ settle_powerd_display_off()
         wait_powerd_display_off
 }
 
+# Cold boot: powerd may still be starting its display backend, so a single
+# RequestDisplayState reply can time out while powerd goes on to blank anyway.
+# Keep re-requesting within a bounded budget, and return as soon as powerd
+# reports the display off (no sleep when it already is).
+settle_powerd_display_off_retry()
+{
+    local budget=${1:-60}
+    local interval=${2:-10}
+    local since_request
+    local started
+    local spent
+
+    case "$budget" in ''|*[!0-9]*) budget=60 ;; esac
+    case "$interval" in ''|*[!0-9]*|0) interval=10 ;; esac
+    since_request=$interval
+    while [ "$budget" -gt 0 ]; do
+        if powerd_display_off; then
+            return 0
+        fi
+        started=$("$DATE_BIN" +%s)
+        if [ "$since_request" -ge "$interval" ]; then
+            powerd_display_off_request ||
+                log_event warning display-off-request-retry powerd-not-ready
+            since_request=0
+        else
+            sleep 1
+        fi
+        spent=$(($("$DATE_BIN" +%s) - started))
+        [ "$spent" -ge 1 ] || spent=1
+        budget=$((budget - spent))
+        since_request=$((since_request + spent))
+    done
+    powerd_display_off
+}
+
 wait_powerd_display_on()
 {
     local remaining=${1:-$BOLIDE_USER_RESTORE_SECONDS}
@@ -629,11 +668,17 @@ validate_week_request()
 validate_compat_request()
 {
     local file=$1
+    local display
     validate_request_format "$file" || return 1
     validate_request_times "$file" || return 1
     request_expect "$file" version 1 || return 1
     request_expect "$file" operation compat || return 1
     request_expect "$file" profile compat || return 1
+    display=$(request_value "$file" display 2>/dev/null || printf on)
+    case "$display" in
+        on|preserve) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 validate_lease_format()
@@ -739,8 +784,28 @@ week_stop_recheck()
 rollback_user()
 {
     local reason=$1
+    log_event warning rollback-user "$reason"
     write_state on transitioning "$reason; recovering compatibility"
     emergency_restore "$reason"
+}
+
+# A post-grace failure is usually the user touching the watch while the week
+# transaction runs. A healthy compat session must survive that; restarting it
+# kills the shell the user is interacting with.
+week_cancel_transaction()
+{
+    local reason=$1
+
+    clear_stop_artifacts
+    if [ "$(read_mode)" != week ] &&
+        [ "$(read_user_state)" = active ] &&
+        wait_user_ui "$BOLIDE_USER_CANCEL_UI_SECONDS"; then
+        clear_timed_expectation
+        log_event warning week-transaction-cancelled "$reason; user session kept"
+        write_state off on "$reason; user session kept"
+        return 0
+    fi
+    rollback_user "$reason; user UI unavailable"
 }
 
 enter_week_idle()
@@ -836,23 +901,25 @@ enter_week_idle()
         return 1
     fi
     if ! settle_powerd_display_off; then
-        rollback_user \
+        week_cancel_transaction \
             "week transaction failed: display did not reassert off"
         release_stop_lock "$generation"
         return 1
     fi
     if ! week_stop_recheck "$request" "$generation"; then
-        rollback_user "week transaction cancelled after stop: ${WEEK_RECHECK_REASON:-unknown}"
+        week_cancel_transaction \
+            "week transaction cancelled after stop: ${WEEK_RECHECK_REASON:-unknown}"
         release_stop_lock "$generation"
         return 1
     fi
     if [ "$(read_user_state)" != active ] || ! shell_ready; then
-        rollback_user "week transaction failed: warm shell unavailable"
+        week_cancel_transaction "week transaction failed: warm shell unavailable"
         release_stop_lock "$generation"
         return 1
     fi
     if ! week_stop_recheck "$request" "$generation"; then
-        rollback_user "week transaction cancelled at commit: ${WEEK_RECHECK_REASON:-unknown}"
+        week_cancel_transaction \
+            "week transaction cancelled at commit: ${WEEK_RECHECK_REASON:-unknown}"
         release_stop_lock "$generation"
         return 1
     fi
@@ -1055,7 +1122,9 @@ warm_week_session()
     if [ ! -e "$WARM_LOCK_FILE" ]; then
         return 0
     fi
-    if ! settle_powerd_display_off; then
+    if ! settle_powerd_display_off_retry \
+        "$BOLIDE_USER_DISPLAY_OFF_SECONDS" \
+        "$BOLIDE_USER_DISPLAY_OFF_RETRY_SECONDS"; then
         rm -f "$WARM_LOCK_FILE"
         log_event err warm-week display-off-failed
         return 1
@@ -1193,6 +1262,7 @@ consume_request()
 {
     local processing="$STATE_DIR/.transaction-processing.$$"
     local target
+    local preserve_display=0
     [ -e "$REQUEST_FILE" ] || {
         write_state unchanged unchanged "no transaction request"
         return 1
@@ -1206,6 +1276,9 @@ consume_request()
             target="$STATE_DIR/last-rejected.request"
             mv "$processing" "$target"
             return 1
+        fi
+        if request_expect "$processing" display preserve; then
+            preserve_display=1
         fi
         if ! write_mode compat; then
             emergency_wake_transition_failure \
@@ -1229,17 +1302,25 @@ consume_request()
             mv "$processing" "$target"
             return 1
         fi
-        if start_user &&
-            wait_user_ui "$BOLIDE_USER_RESTORE_SECONDS" &&
-            restore_display; then
-            write_state on on compat-request-applied
-            target="$STATE_DIR/last-compat.request"
-        else
-            emergency_restore "compat request user restore failed"
+        if ! start_user ||
+            ! wait_user_ui "$BOLIDE_USER_RESTORE_SECONDS"; then
+            emergency_restore "compat request user restore failed" "$preserve_display"
             target="$STATE_DIR/last-rejected.request"
             mv "$processing" "$target"
             return 1
         fi
+        if [ "$preserve_display" -eq 1 ]; then
+            write_state unchanged unchanged compat-request-applied-display-preserved
+        elif restore_display; then
+            write_state on on compat-request-applied
+        else
+            write_state on faulted \
+                "compat request display restore failed; user UI retained"
+            target="$STATE_DIR/last-rejected.request"
+            mv "$processing" "$target"
+            return 1
+        fi
+        target="$STATE_DIR/last-compat.request"
     elif [ "$operation" = week-idle ]; then
         if enter_week_idle "$processing"; then
             target="$STATE_DIR/last-week-idle.request"

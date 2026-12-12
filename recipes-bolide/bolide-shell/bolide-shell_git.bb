@@ -85,6 +85,7 @@ do_install:append() {
 }
 
 FILES:${PN} += "/usr/share/bolide-launcher/ /usr/lib/systemd/user/ \
+    /usr/share/bolide-shell/wallpapers/ \
     /usr/share/translations/ /usr/lib/systemd/user/default.target.wants/ \
     /usr/bin/ /usr/share/lipstick/ /var/lib/environment/compositor/"
 
