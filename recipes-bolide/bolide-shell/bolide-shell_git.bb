@@ -16,7 +16,7 @@ DEPENDS += "qml-asteroid lipstick qttools-native timed bolide-fitness \
     nemo-qml-plugin-systemsettings nemo-qml-plugin-dbus"
 
 RDEPENDS:${PN} += "qtdeclarative-qmlplugins qml-asteroid bolide-ui mce-qt5 qtwayland-plugins \
-    nemo-qml-plugin-time nemo-qml-plugin-configuration \
+    nemo-qml-plugin-time nemo-qml-plugin-configuration nemo-qml-plugin-alarms \
     asteroid-wallpapers asteroid-launcher-configs \
     nemo-qml-plugin-systemsettings nemo-qml-plugin-dbus \
     qtmultimedia-qmlplugins libconnman-qt5-qmlplugins \
