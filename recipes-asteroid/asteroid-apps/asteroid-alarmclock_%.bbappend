@@ -1,4 +1,4 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/asteroid-accessibility:"
-SRC_URI:append = " file://asteroid-alarmclock-accessible-ui.patch"
+SRC_URI:append = " file://asteroid-alarmclock-accessible-ui.patch file://asteroid-alarmclock-wallpaper-backdrop.patch file://asteroid-alarmclock-quiet-chime.patch"
 RDEPENDS:${PN} += "bolide-ui"
 inherit bolide-qtcomponents-launcher

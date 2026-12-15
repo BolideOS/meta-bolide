@@ -14,6 +14,25 @@ if grep -Fq 'com.nokia.mce' "$CONTROLLER"; then
     echo "touch subsystem still uses MCE" >&2
     exit 1
 fi
+NGFD_UNIT="$BASE/bolide-power-config/bolide-ngfd.service"
+NGFD_ACTIVATION="$BASE/bolide-power-config/com.nokia.NonGraphicFeedback1.Backend.system-service"
+# ngfd drives the vibrator; it is activated on the system bus where it owns its
+# name and must not depend on PulseAudio or the audio hardware bundle.
+grep -Fxq 'BusName=com.nokia.NonGraphicFeedback1.Backend' "$NGFD_UNIT"
+grep -Fxq 'User=ceres' "$NGFD_UNIT"
+# Stopping user@1000 (data export quiesce) must stop ngfd, not restart the manager.
+grep -Fxq 'BindsTo=user@1000.service' "$NGFD_UNIT"
+if grep -Fxq 'Wants=user@1000.service' "$NGFD_UNIT"; then
+    echo "ngfd unit would pull user@1000 back up after a stop" >&2
+    exit 1
+fi
+if grep -Eq 'pulseaudio|bolide-subsystemctl|ExecCondition|Requires=' "$NGFD_UNIT"; then
+    echo "ngfd unit depends on the audio bundle" >&2
+    exit 1
+fi
+grep -Fxq 'Name=com.nokia.NonGraphicFeedback1.Backend' "$NGFD_ACTIVATION"
+grep -Fxq 'SystemdService=bolide-ngfd.service' "$NGFD_ACTIVATION"
+grep -Fxq 'User=ceres' "$NGFD_ACTIVATION"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bolide-subsystemctl.XXXXXX")
 trap 'find "$TMP" -depth -delete' EXIT
 
@@ -1029,6 +1048,11 @@ TEST_ACTIVATING_UNIT=pulseaudio.service TEST_ACTIVATING_POLLS=2 \
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/audio.state" active
 assert_file "$TMP/activating-polls" 2
 grep -qx 'pulseaudio.service' "$TEST_ROOT/reset-failed.log"
+# ngfd is system-bus activated and independent of the audio bundle.
+if grep -q 'ngfd' "$TMP/systemctl.log"; then
+    echo "audio bundle must not start or stop ngfd" >&2
+    exit 1
+fi
 rm -f "$TMP/activating-polls" "$TMP/system-unit.bolide-hardware@audio.service.active"
 printf 'active\n' > "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-modem.state"
 sh "$CONTROLLER" hardware-stop modem || true

@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=com.nokia.NonGraphicFeedback1.Backend
+Exec=/bin/false
+User=ceres
+SystemdService=bolide-ngfd.service

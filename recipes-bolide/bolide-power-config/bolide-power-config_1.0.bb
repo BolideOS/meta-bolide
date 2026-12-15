@@ -26,8 +26,17 @@ SRC_URI = " \
     file://sensorfwd-deps.conf \
     file://pulseaudio-user-deps.conf \
     file://pulseaudio-socket-user-deps.conf \
-    file://ngfd-user-deps.conf \
+    file://bolide-ngfd.service \
+    file://com.nokia.NonGraphicFeedback1.Backend.system-service \
     file://mpris-user-deps.conf \
+    file://bolide-audio-lease.sh \
+    file://bolide-alarm-tone.sh \
+    file://bolide-alarm-tone.service \
+    file://alarmpresenter-tone.conf \
+    file://bolide-timed-unfreeze.sh \
+    file://timed-unfreeze.conf \
+    file://bolide-alarm.wav \
+    file://gen-alarm-tone.py \
     file://99-power.conf \
     file://20-bolide-audio-autoload.conf \
 "
@@ -125,14 +134,35 @@ do_install() {
     install -m 0644 ${UNPACKDIR}/pulseaudio-socket-user-deps.conf \
         ${D}${systemd_user_unitdir}/pulseaudio.socket.d/10-bolide-stop-when-unneeded.conf
 
-    install -d ${D}${systemd_user_unitdir}/ngfd.service.d
-    install -m 0644 ${UNPACKDIR}/ngfd-user-deps.conf \
-        ${D}${systemd_user_unitdir}/ngfd.service.d/10-bolide-hardware.conf
+    # ngfd runs as a system service activated on the system bus: haptics must
+    # work with the audio bundle (ADSP + PulseAudio) stopped.
+    install -m 0644 ${UNPACKDIR}/bolide-ngfd.service ${D}${systemd_system_unitdir}/
+    install -d ${D}${datadir}/dbus-1/system-services
+    install -m 0644 ${UNPACKDIR}/com.nokia.NonGraphicFeedback1.Backend.system-service \
+        ${D}${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service
 
     install -d ${D}${systemd_user_unitdir}/mpris-proxy.service.d
     install -m 0644 ${UNPACKDIR}/mpris-user-deps.conf \
         ${D}${systemd_user_unitdir}/mpris-proxy.service.d/10-bolide-hardware.conf
 
+    # The alarm tone is a companion of alarmpresenter: it leases the audio
+    # bundle from powerd only while an alarm rings (gen-alarm-tone.py is the
+    # source of bolide-alarm.wav and is not installed).
+    install -m 0755 ${UNPACKDIR}/bolide-audio-lease.sh ${D}${libexecdir}/bolide-audio-lease
+    install -m 0755 ${UNPACKDIR}/bolide-alarm-tone.sh ${D}${libexecdir}/bolide-alarm-tone
+    install -d ${D}${datadir}/sounds
+    install -m 0644 ${UNPACKDIR}/bolide-alarm.wav ${D}${datadir}/sounds/bolide-alarm.wav
+    install -m 0644 ${UNPACKDIR}/bolide-alarm-tone.service ${D}${systemd_user_unitdir}/
+    install -d ${D}${systemd_user_unitdir}/alarmpresenter.service.d
+    install -m 0644 ${UNPACKDIR}/alarmpresenter-tone.conf \
+        ${D}${systemd_user_unitdir}/alarmpresenter.service.d/10-bolide-alarm-tone.conf
+
+    # timed has no DSME here and stays frozen, so no alarm would ever fire,
+    # until the startup signal arrives; emit it after every timed start.
+    install -m 0755 ${UNPACKDIR}/bolide-timed-unfreeze.sh ${D}${libexecdir}/bolide-timed-unfreeze
+    install -d ${D}${systemd_user_unitdir}/timed-qt5.service.d
+    install -m 0644 ${UNPACKDIR}/timed-unfreeze.conf \
+        ${D}${systemd_user_unitdir}/timed-qt5.service.d/10-bolide-unfreeze.conf
 }
 
 FILES:${PN} = " \
@@ -141,10 +171,19 @@ FILES:${PN} = " \
     ${libexecdir}/bolide-android-oneshot \
     ${libexecdir}/bolide-suspend-helper \
     ${libexecdir}/bolide-rollback-native-mce \
+    ${libexecdir}/bolide-audio-lease \
+    ${libexecdir}/bolide-alarm-tone \
+    ${libexecdir}/bolide-timed-unfreeze \
+    ${datadir}/sounds/bolide-alarm.wav \
+    ${systemd_user_unitdir}/bolide-alarm-tone.service \
+    ${systemd_user_unitdir}/alarmpresenter.service.d/ \
+    ${systemd_user_unitdir}/timed-qt5.service.d/ \
     ${systemd_system_unitdir}/bolide-power-optimize.service \
     ${systemd_system_unitdir}/bolide-hardware@.service \
     ${systemd_system_unitdir}/bolide-subsystem@.service \
     ${systemd_system_unitdir}/suspend-helper.service \
+    ${systemd_system_unitdir}/bolide-ngfd.service \
+    ${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service \
     ${systemd_system_unitdir}/bolide-powerd.service.d/ \
     ${systemd_system_unitdir}/wlan-module-load.service.d/ \
     ${systemd_system_unitdir}/connman.service.d/ \
@@ -154,7 +193,6 @@ FILES:${PN} = " \
     ${systemd_system_unitdir}/sensorfwd.service.d/ \
     ${systemd_user_unitdir}/pulseaudio.service.d/ \
     ${systemd_user_unitdir}/pulseaudio.socket.d/ \
-    ${systemd_user_unitdir}/ngfd.service.d/ \
     ${systemd_user_unitdir}/mpris-proxy.service.d/ \
     ${sysconfdir}/bolide/ \
     ${sysconfdir}/sysctl.d/99-power.conf \

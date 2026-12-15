@@ -1,0 +1,12 @@
+[Unit]
+Description=BolideOS alarm tone
+# Follows the alarm presenter: dismiss, snooze and the presenter's own
+# auto-snooze stop the presenter, which stops this unit and releases the audio
+# lease. After= keeps the tone from delaying the haptic alarm.
+PartOf=alarmpresenter.service
+After=alarmpresenter.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/bolide-alarm-tone
+TimeoutStopSec=5

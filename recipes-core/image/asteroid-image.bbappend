@@ -308,11 +308,25 @@ bolide_assert_service_policy() {
     for dropin in \
         pulseaudio.service.d/10-bolide-hardware.conf \
         pulseaudio.socket.d/10-bolide-stop-when-unneeded.conf \
-        ngfd.service.d/10-bolide-hardware.conf \
         mpris-proxy.service.d/10-bolide-hardware.conf
     do
         bolide_policy_require_dropin "$root${user_systemd}" "$dropin"
     done
+    # ngfd is a system-bus-activated system service, not a boot-enabled one, so
+    # haptics work without the audio bundle.
+    bolide_policy_require_file "$root${systemd}/bolide-ngfd.service"
+    bolide_policy_require_file \
+        "$root${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service"
+    bolide_policy_require_absent "$root${systemd}/multi-user.target.wants/bolide-ngfd.service"
+    bolide_policy_require_absent "$root${sysconfig}/system/multi-user.target.wants/bolide-ngfd.service"
+    # The alarm tone rides on the alarm presenter and leases audio on demand.
+    bolide_policy_require_dropin "$root${user_systemd}" \
+        "alarmpresenter.service.d/10-bolide-alarm-tone.conf"
+    bolide_policy_require_file "$root${user_systemd}/bolide-alarm-tone.service"
+    bolide_policy_require_file "$root${libexecdir}/bolide-alarm-tone"
+    bolide_policy_require_file "$root${libexecdir}/bolide-audio-lease"
+    bolide_policy_require_file "$root${datadir}/sounds/bolide-alarm.wav"
+    bolide_policy_require_absent "$root${user_systemd}/default.target.wants/bolide-alarm-tone.service"
     if test -e "$root${user_systemd}/geoclue-providers-hybris.service"; then
         bolide_policy_require_dropin \
             "$root${user_systemd}" \

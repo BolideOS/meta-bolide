@@ -1,0 +1,22 @@
+From: BolideOS maintainers
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Show the OS wallpaper behind the alarm presenter
+
+Replace the grey flat-mesh triangles with the user's wallpaper, softened and
+darkened by the shared org.bolide.ui WallpaperBackdrop.
+
+Upstream-Status: Inappropriate [BolideOS-specific shared backdrop]
+---
+ alarmpresenter/main.qml | 5 +++--
+
+diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
+--- a/alarmpresenter/main.qml
++++ b/alarmpresenter/main.qml
+@@ -35,1 +35,1 @@
+-    centerColor: "#333333"
++    centerColor: "#000000"
+@@ -62,0 +63,4 @@
++    WallpaperBackdrop {
++        anchors.fill: parent
++    }
++

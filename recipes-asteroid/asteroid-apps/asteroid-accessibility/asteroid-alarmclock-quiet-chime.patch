@@ -1,0 +1,17 @@
+From: BolideOS maintainers
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Play the alarm presenter's chime at a bedroom volume
+
+The presenter plays notification.wav at full stream volume. The alarm tone
+service owns the ramp and the cap for the alarm sound, so the one-off chime
+is lowered to match instead of arriving at full master volume.
+
+Upstream-Status: Inappropriate [BolideOS-specific alarm volume policy]
+---
+ alarmpresenter/main.qml | 1 +
+
+diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
+--- a/alarmpresenter/main.qml
++++ b/alarmpresenter/main.qml
+@@ -205,0 +206,1 @@
++        volume: 0.15

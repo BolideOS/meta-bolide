@@ -1,11 +1,12 @@
-SUMMARY = "Shared adaptive UI scale contract for BolideOS QML apps"
-DESCRIPTION = "Provides the org.bolide.ui 1.0 QML module and persisted text, control, and font preferences."
+SUMMARY = "Shared adaptive UI scale contract and wallpaper backdrop for BolideOS QML apps"
+DESCRIPTION = "Provides the org.bolide.ui 1.0 QML module and persisted text, control, and font preferences, and the wallpaper backdrop."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COREBASE}/meta/COPYING.MIT;md5=3da9cfbcb788c80a0384361b4de20420"
 
 SRC_URI = " \
     file://qmldir \
     file://UiScale.qml \
+    file://WallpaperBackdrop.qml \
 "
 
 S = "${WORKDIR}/sources"
@@ -20,6 +21,7 @@ do_install() {
     install -d "$module_dir"
     install -m 0644 ${UNPACKDIR}/qmldir "$module_dir/"
     install -m 0644 ${UNPACKDIR}/UiScale.qml "$module_dir/"
+    install -m 0644 ${UNPACKDIR}/WallpaperBackdrop.qml "$module_dir/"
 
     install -d "$compat_dir"
     ln -sfn /usr/lib/qml/org/bolide/ui "$compat_dir/ui"

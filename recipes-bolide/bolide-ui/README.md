@@ -14,11 +14,25 @@ stock calculator and calendar are replaced by `bolide-calculator` and
 `bolide-calendar`, which use `UiScale` directly and are tested in their own
 source trees.
 
-Run the module contract and the exact-revision source audit from this recipe:
+`WallpaperBackdrop` paints the user's wallpaper (`/desktop/bolide/background-filename`)
+behind an app, darkened by the same 0.65 black scrim as the settings menu. It
+decodes the image at 48 px wide, asynchronously, and lets bilinear upscaling
+soften it, so there is no blur shader, no offscreen pass and no extra render
+cost. The alarm presenter uses it instead of the grey flat-mesh triangles.
+
+When live-pushing a rebuilt `.so` or QML file to a watch (without reflashing),
+delete that app's compiled-QML cache, for example
+`/home/ceres/.cache/asteroid-alarmpresenter.so/qmlcache/*.qmlc`. Image files
+carry a fixed 2011 timestamp, so Qt trusts the older cache and keeps showing the
+previous UI. The data-safe archive excludes `~/.cache`, so it is not carried
+across a reflash.
+
+Run the module contract and the exact-revision source audits from this recipe:
 
 ```sh
 ./tests/test-bolide-ui.sh
 ./tests/test-asteroid-ui-scale.sh
+./tests/test-alarm-backdrop.sh
 ```
 
 The second command uses the cached Asteroid Git mirrors below

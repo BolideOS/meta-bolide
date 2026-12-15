@@ -1403,13 +1403,6 @@ start_audio()
     user_start profiled.service || return 1
     user_start pulseaudio.service || {
         user_stop pulseaudio.socket
-        user_stop profiled.service
-        return 1
-    }
-    user_start ngfd.service || {
-        user_stop pulseaudio.service
-        user_stop pulseaudio.socket
-        user_stop profiled.service
         return 1
     }
 
@@ -1422,11 +1415,11 @@ start_audio()
 stop_audio()
 {
     local result=0
-    user_stop ngfd.service || result=1
+    # ngfd (bolide-ngfd.service) and profiled are not part of the audio bundle:
+    # haptic feedback needs neither the ADSP nor PulseAudio.
     user_stop mpris-proxy.service || result=1
     user_stop pulseaudio.service || result=1
     user_stop pulseaudio.socket || result=1
-    user_stop profiled.service || result=1
     return "$result"
 }
 
