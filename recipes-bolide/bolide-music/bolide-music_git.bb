@@ -1,7 +1,8 @@
 SUMMARY = "BolideOS music player"
 DESCRIPTION = "Local music player for a small-storage watch: a quota-limited library in \
-~/Music, playback on the watch speaker or a paired Bluetooth speaker, and a host \
-tool (bolide-music-push) that converts songs to a small MP3 before copying them."
+~/Music, playback on the watch speaker or a paired Bluetooth speaker, a Wi-Fi \
+upload page for adding and deleting songs from a browser, and a host tool \
+(bolide-music-push) that converts songs to a small MP3 before copying them."
 HOMEPAGE = "https://github.com/BolideOS/bolide-music"
 LICENSE = "GPL-3.0-or-later"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=84dcc94da3adb52b53ae4fa38fe49e5d"
