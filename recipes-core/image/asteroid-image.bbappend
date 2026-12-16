@@ -23,7 +23,7 @@ BAD_RECOMMENDATIONS += "kernel-module-nf-conntrack-ipv4"
 
 # Add bolide replacements + new apps
 # bolide-shell combines launcher + settings in one process for faster settings access
-IMAGE_INSTALL:append = " bolide-shell bolide-powerd bolide-fitness bolide-calculator bolide-calendar bolide-power-config bolide-user-lifecycle bolide-ui fonts-roboto-condensed bolide-journald-persistent"
+IMAGE_INSTALL:append = " bolide-shell bolide-powerd bolide-fitness bolide-calculator bolide-calendar bolide-music bolide-power-config bolide-user-lifecycle bolide-ui fonts-roboto-condensed bolide-journald-persistent"
 
 bolide_policy_fail() {
     bbfatal "Bolide service policy assertion failed: $1"
