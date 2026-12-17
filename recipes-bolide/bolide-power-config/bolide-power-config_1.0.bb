@@ -30,6 +30,7 @@ SRC_URI = " \
     file://com.nokia.NonGraphicFeedback1.Backend.system-service \
     file://mpris-user-deps.conf \
     file://bolide-audio-lease.sh \
+    file://bolide-audio-activity.sh \
     file://bolide-alarm-tone.sh \
     file://bolide-alarm-tone.service \
     file://alarmpresenter-tone.conf \
@@ -149,6 +150,8 @@ do_install() {
     # bundle from powerd only while an alarm rings (gen-alarm-tone.py is the
     # source of bolide-alarm.wav and is not installed).
     install -m 0755 ${UNPACKDIR}/bolide-audio-lease.sh ${D}${libexecdir}/bolide-audio-lease
+    # Asked by powerd's lease idle watchdog: is anything really playing?
+    install -m 0755 ${UNPACKDIR}/bolide-audio-activity.sh ${D}${libexecdir}/bolide-audio-activity
     install -m 0755 ${UNPACKDIR}/bolide-alarm-tone.sh ${D}${libexecdir}/bolide-alarm-tone
     install -d ${D}${datadir}/sounds
     install -m 0644 ${UNPACKDIR}/bolide-alarm.wav ${D}${datadir}/sounds/bolide-alarm.wav
@@ -172,6 +175,7 @@ FILES:${PN} = " \
     ${libexecdir}/bolide-suspend-helper \
     ${libexecdir}/bolide-rollback-native-mce \
     ${libexecdir}/bolide-audio-lease \
+    ${libexecdir}/bolide-audio-activity \
     ${libexecdir}/bolide-alarm-tone \
     ${libexecdir}/bolide-timed-unfreeze \
     ${datadir}/sounds/bolide-alarm.wav \
