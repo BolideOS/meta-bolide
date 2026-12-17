@@ -1187,6 +1187,23 @@ hardware_start()
             ;;
         bluetooth)
             rm -f "$WCNSS_PIL_RELEASE_MARKER"
+            # The kernel publishes the PIL control only after /dev/wcnss_wlan
+            # has been opened once, and that open boots the core. Without a
+            # prior Wi-Fi start the control is missing, so open it as Wi-Fi
+            # does. Record the boot time first so the NV download is waited out.
+            if [ ! -e "$WCNSS_PIL_CONTROL" ]; then
+                if [ ! -r "$WCNSS_CONTROL" ]; then
+                    fail_state "$state_name" wcnss-wlan-control-missing
+                    return 1
+                fi
+                uptime_seconds > "$WCNSS_HOLD_UPTIME_FILE" 2>/dev/null ||
+                    rm -f "$WCNSS_HOLD_UPTIME_FILE"
+                if ! : < "$WCNSS_CONTROL"; then
+                    rm -f "$WCNSS_HOLD_UPTIME_FILE"
+                    fail_state "$state_name" wcnss-device-open-failed
+                    return 1
+                fi
+            fi
             if [ ! -w "$WCNSS_PIL_CONTROL" ]; then
                 fail_state "$state_name" wcnss-pil-control-missing
                 return 1

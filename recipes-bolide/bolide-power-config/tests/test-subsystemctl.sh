@@ -478,6 +478,42 @@ BOLIDE_WCNSS_BT_SETTLE_SECONDS=2 sh "$CONTROLLER" hardware-start bluetooth
 assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
 : > "$TMP/system-unit.bolide-hardware@bluetooth.service.active"
 
+# The kernel publishes the PIL control only after /dev/wcnss_wlan is first
+# opened, so a Bluetooth start before any Wi-Fi start must open it itself.
+saved_pil=$(cat "$BOLIDE_WCNSS_PIL_CONTROL")
+rm -f "$TEST_ROOT/init.vendor.bluetooth-1-0.running" \
+    "$BOLIDE_WCNSS_PIL_CONTROL" "$BOLIDE_WCNSS_CONTROL" \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR/wcnss-hold.uptime"
+if sh "$CONTROLLER" hardware-start bluetooth; then
+    echo "BT start without the wcnss device unexpectedly succeeded" >&2
+    exit 1
+fi
+grep -q wcnss-wlan-control-missing \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.reason"
+mkfifo "$BOLIDE_WCNSS_CONTROL"
+rm -f "$TMP/wcnss-opened"
+(: > "$BOLIDE_WCNSS_CONTROL" && : > "$TMP/wcnss-opened") &
+opener=$!
+if sh "$CONTROLLER" hardware-start bluetooth; then
+    echo "BT start without the PIL control unexpectedly succeeded" >&2
+    exit 1
+fi
+wait_opened=0
+for _ in 1 2 3; do
+    if [ -e "$TMP/wcnss-opened" ]; then
+        wait_opened=1
+        break
+    fi
+    sleep 1
+done
+kill "$opener" 2>/dev/null || true
+[ "$wait_opened" = 1 ]
+grep -q wcnss-pil-control-missing \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.reason"
+rm -f "$BOLIDE_WCNSS_CONTROL"
+: > "$BOLIDE_WCNSS_CONTROL"
+printf '%s\n' "$saved_pil" > "$BOLIDE_WCNSS_PIL_CONTROL"
+
 # A hold that predates this start does not delay it again.
 printf '0\n' > "$BOLIDE_SUBSYSTEM_STATE_DIR/wcnss-hold.uptime"
 wait_start=$(date +%s)
