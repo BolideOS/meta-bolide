@@ -41,11 +41,15 @@ UPTIME_FILE=${BOLIDE_UPTIME_FILE:-/proc/uptime}
 WCNSS_HOLD_UPTIME_FILE="$STATE_DIR/wcnss-hold.uptime"
 WCNSS_PIL_RELEASE_MARKER="$STATE_DIR/hardware-wifi.pil-released"
 ADSP_PIL_RELEASE_MARKER="$STATE_DIR/hardware-audio.pil-released"
+ADSP_PARKED_MARKER="$STATE_DIR/hardware-audio.parked"
 
 if [ -r "$CONFIG_FILE" ]; then
     . "$CONFIG_FILE"
 fi
 
+# Leave the ADSP and modem Q6 booted and idle after an audio stop instead of
+# releasing them (see audio_modules_unload). 0 keeps the release behaviour.
+AUDIO_PARK_ADSP=${BOLIDE_AUDIO_PARK_ADSP:-0}
 BOLIDE_BT_CONFIG_SERVICE=${BOLIDE_BT_CONFIG_SERVICE:-config_bt_addr}
 BOLIDE_BT_SETUP_SERVICE=${BOLIDE_BT_SETUP_SERVICE:-config_bluetooth}
 BOLIDE_BT_HAL_SERVICE=${BOLIDE_BT_HAL_SERVICE:-vendor.bluetooth-1-0}
@@ -680,9 +684,17 @@ bluetooth_start_rollback()
     module_loaded wlan || wcnss_pil_release bluetooth 1 || true
 }
 
+# True while a stop left the ADSP booted and the modem ONLINE and idle.
+audio_parked()
+{
+    [ -e "$ADSP_PARKED_MARKER" ] &&
+        [ "$(subsystem_state modem 2>/dev/null || printf unavailable)" = ONLINE ]
+}
+
 audio_hardware_live()
 {
     local module
+    audio_parked && return 1
     for module in $AUDIO_MODULES; do
         module_loaded "$module" || return 1
     done
@@ -703,6 +715,7 @@ audio_rmt_storage_release()
 {
     [ "$(cat "$STATE_DIR/hardware-modem.state" 2>/dev/null || true)" = active ] &&
         return 0
+    audio_parked && return 0
     wait_subsystem_state modem OFFLINE || return 1
     android_stop "$BOLIDE_RMT_STORAGE_SERVICE"
 }
@@ -716,6 +729,7 @@ audio_pil_held()
     local state
 
     module_loaded audio_adsp_loader || return 1
+    audio_parked && return 0
     [ -r "$ADSP_PIL_RELEASE_MARKER" ] && return 1
     state=$(subsystem_state modem 2>/dev/null) || return 1
     [ "$state" != OFFLINE ]
@@ -957,12 +971,19 @@ user_stop()
 
 audio_modules_load()
 {
+    local parked=0
+
+    audio_parked && parked=1
+    rm -f "$ADSP_PARKED_MARKER"
     audio_module_load_safe || return 1
     if ! android_start "$BOLIDE_RMT_STORAGE_SERVICE"; then
         log_event err audio rmt-storage-start-failed
         return 1
     fi
     "$MODPROBE_BIN" -a $AUDIO_MODULES || return 1
+    # The booted ADSP is already serving the card; a second boot=1 would take a
+    # second modem PIL reference that one boot=0 cannot release.
+    [ "$parked" -eq 1 ] && return 0
     if [ ! -w "$ADSP_BOOT_CONTROL" ]; then
         log_event err audio adsp-control-missing /sys/kernel/boot_adsp/boot
         return 1
@@ -1063,6 +1084,10 @@ pil_release_verified()
             pil_name=wcnss
             ;;
         audio)
+            if audio_parked; then
+                PIL_RELEASE_REASON=adsp-parked-online
+                return 0
+            fi
             [ "$ADSP_PIL_RELEASE_CONTROL_OK" -eq 1 ] ||
                 [ -r "$ADSP_PIL_RELEASE_MARKER" ] || {
                 PIL_RELEASE_REASON=adsp-pil-release-unconfirmed
@@ -1077,6 +1102,10 @@ pil_release_verified()
             pil_name=modem
             ;;
         modem)
+            if audio_parked; then
+                PIL_RELEASE_REASON=modem-parked-by-audio
+                return 0
+            fi
             if android_service_running "$BOLIDE_RMT_STORAGE_SERVICE"; then
                 PIL_RELEASE_REASON=modem-holder-retained
                 return 1
@@ -1102,11 +1131,25 @@ pil_release_verified()
 # without a release() and rmmod of audio_stub hangs in driver_detach (D state),
 # which wedges the stop. Writing boot=0 drops the modem PIL reference cleanly
 # and rmt_storage flushes the EFS back before the modem goes OFFLINE.
+#
+# On Beluga that release is not clean in RPM terms: the Q6 AXI port halt times
+# out and the stale MPSS master state keeps the SoC out of VDD-min until the
+# next reboot (about 12 mA asleep instead of 4.5, measured docked), while an
+# idle booted Q6 sleeps normally. With AUDIO_PARK_ADSP the stop therefore keeps
+# the ADSP booted and rmt_storage serving it.
 audio_modules_unload()
 {
     local failed=0
     local module
     local modules_seen=0
+    if [ "$AUDIO_PARK_ADSP" = 1 ] &&
+        [ "$(subsystem_state modem 2>/dev/null || printf unavailable)" = ONLINE ]; then
+        if : > "$ADSP_PARKED_MARKER"; then
+            log_event info audio adsp-parked-online
+            return 0
+        fi
+        log_event err audio adsp-park-marker-failed "$ADSP_PARKED_MARKER"
+    fi
     for module in $AUDIO_MODULES; do
         if module_loaded "$module"; then
             modules_seen=1
@@ -1786,7 +1829,8 @@ finish_unit_stop()
     recorded=$(cat "$STATE_DIR/hardware-$subsystem.state")
     reason=$(cat "$STATE_DIR/hardware-$subsystem.reason" 2>/dev/null ||
         printf unknown)
-    if hardware_live "$subsystem"; then
+    if hardware_live "$subsystem" &&
+        ! { [ "$subsystem" = modem ] && audio_parked; }; then
         fail_state "$subsystem" "hardware-faulted:live-after-stop"
         return 1
     fi
@@ -1915,12 +1959,16 @@ hardware_status()
                         ;;
                 esac
             fi
+            if [ "$subsystem" = modem ] && audio_parked; then
+                write_state hardware-modem inactive modem-parked-by-audio
+                return 0
+            fi
             write_state "hardware-$subsystem" faulted "live-without-active-unit:$state"
             return 1
         fi
         return 0
     fi
-    if [ "$subsystem" = audio ] && audio_pil_held; then
+    if [ "$subsystem" = audio ] && ! audio_parked && audio_pil_held; then
         write_state hardware-audio faulted \
             "adsp-held-without-active-unit:$state"
         return 1

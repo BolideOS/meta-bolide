@@ -1214,6 +1214,46 @@ grep -Fxq 'adsp-held-without-active-unit:inactive' \
     "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason"
 printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
 
+# Parking keeps the booted ADSP and the modem ONLINE after an audio stop: the
+# boot=0 release leaves stale RPM votes that block VDD-min until reboot.
+rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR"/hardware-audio.* \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR"/hardware-modem.* "$TMP/init.rmt_storage.running"
+: > "$BOLIDE_ADSP_BOOT_CONTROL"
+export BOLIDE_AUDIO_PARK_ADSP=1
+sh "$CONTROLLER" hardware-start audio
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" active
+sh "$CONTROLLER" hardware-stop audio
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" inactive
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.reason" adsp-parked-online
+assert_file "$BOLIDE_ADSP_BOOT_CONTROL" 1
+test -e "$TMP/init.rmt_storage.running"
+test "$(cat "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state")" = ONLINE
+test ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.pil-released"
+sh "$CONTROLLER" hardware-status audio
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" inactive
+# A modem stop must not pull rmt_storage out from under the parked Q6.
+sh "$CONTROLLER" hardware-stop modem
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-modem.state" inactive
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-modem.reason" modem-parked-by-audio
+test -e "$TMP/init.rmt_storage.running"
+# Starting again reuses the booted ADSP without another boot=1 write.
+if [ "$(id -u)" -ne 0 ]; then
+    chmod 0444 "$BOLIDE_ADSP_BOOT_CONTROL"
+fi
+sh "$CONTROLLER" hardware-start audio
+chmod 0644 "$BOLIDE_ADSP_BOOT_CONTROL"
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.state" active
+test ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.parked"
+# Without a booted modem there is nothing to park and the release path runs.
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
+sh "$CONTROLLER" hardware-stop audio
+test ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-audio.parked"
+assert_file "$BOLIDE_ADSP_BOOT_CONTROL" 0
+unset BOLIDE_AUDIO_PARK_ADSP
+rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR"/hardware-audio.* \
+    "$BOLIDE_SUBSYSTEM_STATE_DIR"/hardware-modem.* "$TMP/init.rmt_storage.running"
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
+
 sh "$CONTROLLER" status
 
 # A RemainAfterExit unit cannot overwrite failed liveness.
