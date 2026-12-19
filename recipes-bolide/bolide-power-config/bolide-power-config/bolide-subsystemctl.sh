@@ -42,6 +42,7 @@ WCNSS_HOLD_UPTIME_FILE="$STATE_DIR/wcnss-hold.uptime"
 WCNSS_PIL_RELEASE_MARKER="$STATE_DIR/hardware-wifi.pil-released"
 ADSP_PIL_RELEASE_MARKER="$STATE_DIR/hardware-audio.pil-released"
 ADSP_PARKED_MARKER="$STATE_DIR/hardware-audio.parked"
+WCNSS_PARKED_MARKER="$STATE_DIR/hardware-wifi.parked"
 
 if [ -r "$CONFIG_FILE" ]; then
     . "$CONFIG_FILE"
@@ -50,6 +51,9 @@ fi
 # Leave the ADSP and modem Q6 booted and idle after an audio stop instead of
 # releasing them (see audio_modules_unload). 0 keeps the release behaviour.
 AUDIO_PARK_ADSP=${BOLIDE_AUDIO_PARK_ADSP:-0}
+# Likewise leave the wcnss (Wi-Fi/Bluetooth) core booted and idle after the
+# last consumer stops instead of writing boot=0.
+WCNSS_PARK=${BOLIDE_WCNSS_PARK:-0}
 BOLIDE_BT_CONFIG_SERVICE=${BOLIDE_BT_CONFIG_SERVICE:-config_bt_addr}
 BOLIDE_BT_SETUP_SERVICE=${BOLIDE_BT_SETUP_SERVICE:-config_bluetooth}
 BOLIDE_BT_HAL_SERVICE=${BOLIDE_BT_HAL_SERVICE:-vendor.bluetooth-1-0}
@@ -648,11 +652,31 @@ wcnss_wait_nv_download()
     done
 }
 
+# True while the last consumer stop left wcnss booted and idle.
+wcnss_parked()
+{
+    [ -e "$WCNSS_PARKED_MARKER" ] &&
+        [ "$(subsystem_state wcnss 2>/dev/null || printf unavailable)" = ONLINE ]
+}
+
+# The boot=0 release leaves stale RPM votes that block VDD-min until reboot,
+# like the modem one. With WCNSS_PARK the reference is kept instead, and the
+# hold timestamp stays so a quick restart still waits out the NV download.
 wcnss_pil_release()
 {
     local subsystem=$1
     local consumer_seen=$2
-    rm -f "$WCNSS_HOLD_UPTIME_FILE"
+    if [ "$WCNSS_PARK" = 1 ] && [ -w "$WCNSS_PIL_CONTROL" ] &&
+        [ "$(subsystem_state wcnss 2>/dev/null || printf unavailable)" = ONLINE ]; then
+        if : > "$WCNSS_PARKED_MARKER"; then
+            rm -f "$WCNSS_PIL_RELEASE_MARKER"
+            log_event info "$subsystem" wcnss-parked-online
+            return 0
+        fi
+        log_event err "$subsystem" wcnss-park-marker-failed \
+            "$WCNSS_PARKED_MARKER"
+    fi
+    rm -f "$WCNSS_HOLD_UPTIME_FILE" "$WCNSS_PARKED_MARKER"
     if [ -w "$WCNSS_PIL_CONTROL" ]; then
         printf '0\n' > "$WCNSS_PIL_CONTROL" || return 1
         if : > "$WCNSS_PIL_RELEASE_MARKER"; then
@@ -1069,6 +1093,10 @@ pil_release_verified()
                     return 0
                 fi
             fi
+            if wcnss_parked; then
+                PIL_RELEASE_REASON=wcnss-parked-online
+                return 0
+            fi
             [ "$WCNSS_PIL_RELEASE_CONTROL_OK" -eq 1 ] ||
                 [ -r "$WCNSS_PIL_RELEASE_MARKER" ] || {
                 PIL_RELEASE_REASON=wcnss-pil-release-unconfirmed
@@ -1201,7 +1229,7 @@ hardware_start()
     local active_reason
     case "$subsystem" in
         wifi)
-            rm -f "$WCNSS_PIL_RELEASE_MARKER"
+            rm -f "$WCNSS_PIL_RELEASE_MARKER" "$WCNSS_PARKED_MARKER"
             if [ ! -r "$WCNSS_CONTROL" ]; then
                 fail_state "$state_name" wcnss-wlan-control-missing
                 return 1
@@ -1229,7 +1257,7 @@ hardware_start()
             active_reason=wcnss-online-wlan-module-loaded
             ;;
         bluetooth)
-            rm -f "$WCNSS_PIL_RELEASE_MARKER"
+            rm -f "$WCNSS_PIL_RELEASE_MARKER" "$WCNSS_PARKED_MARKER"
             # The kernel publishes the PIL control only after /dev/wcnss_wlan
             # has been opened once, and that open boots the core. Without a
             # prior Wi-Fi start the control is missing, so open it as Wi-Fi
@@ -2003,7 +2031,7 @@ hardware_status()
             return 1
         fi
     fi
-    if [ "$subsystem" = wifi ] &&
+    if [ "$subsystem" = wifi ] && ! wcnss_parked &&
         [ "$(subsystem_state wcnss 2>/dev/null ||
             printf unavailable)" != OFFLINE ] &&
         ! android_service_running "$BOLIDE_BT_HAL_SERVICE"; then
@@ -2012,7 +2040,7 @@ hardware_status()
                 2>/dev/null || printf unavailable)"
         return 1
     fi
-    if [ "$subsystem" = bluetooth ] &&
+    if [ "$subsystem" = bluetooth ] && ! wcnss_parked &&
         [ "$(subsystem_state wcnss 2>/dev/null ||
             printf unavailable)" != OFFLINE ] &&
         ! module_loaded wlan; then

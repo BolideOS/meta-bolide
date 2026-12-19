@@ -566,6 +566,37 @@ assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 0
 rm -f "$TEST_ROOT/init.vendor.bluetooth-1-0.running"
 rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released"
 
+# With WCNSS_PARK the last consumer out keeps the booted core and the PIL
+# reference, so no stale RPM votes are left behind, and reports a healthy
+# inactive state.
+export BOLIDE_WCNSS_PARK=1
+printf 'ONLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys3/state"
+printf '1\n' > "$BOLIDE_WCNSS_PIL_CONTROL"
+sh "$CONTROLLER" hardware-stop bluetooth
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" inactive
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.reason" \
+    wcnss-parked-online
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+[ -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.parked" ]
+[ ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released" ]
+sh "$CONTROLLER" hardware-stop wifi
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.reason" \
+    wcnss-parked-online
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+# Starting again takes the parked core over and clears the marker.
+sh "$CONTROLLER" hardware-start bluetooth
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" active
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
+[ ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.parked" ]
+# A core that is not ONLINE has nothing to park and takes the release path.
+printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys3/state"
+sh "$CONTROLLER" hardware-stop bluetooth
+assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 0
+[ ! -e "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.parked" ]
+[ -r "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released" ]
+unset BOLIDE_WCNSS_PARK
+rm -f "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.pil-released"
+
 # Stop is issued even if callers may have started from an activating/inactive
 # state; terminal inactive state is observed before control returns.
 printf 'inactive\n' > "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-wifi.state"
