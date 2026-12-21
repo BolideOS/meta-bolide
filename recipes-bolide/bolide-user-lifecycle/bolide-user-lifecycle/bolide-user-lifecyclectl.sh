@@ -447,6 +447,16 @@ restore_display()
         wait_powerd_display_on "$BOLIDE_USER_RESTORE_SECONDS"
 }
 
+# A native boot (power key or RTC alarm) lights the panel without arming
+# powerd's inactivity blank, so an unattended boot stayed lit indefinitely.
+# Once the UI is restored, an on request arms it. Failure is not fatal.
+arm_boot_display_inactivity()
+{
+    powerd_display_on ||
+        log_event warning boot-display-inactivity-arm-failed powerd-request
+    return 0
+}
+
 request_value()
 {
     local file=$1
@@ -1248,6 +1258,7 @@ initialize_lifecycle()
                 clear_timed_expectation
                 clear_stop_artifacts
                 write_state on on "compat boot: user manager and shell restored"
+                arm_boot_display_inactivity
                 return 0
             fi
             emergency_restore "compat boot user/compositor restore failed" 1
@@ -1270,6 +1281,7 @@ initialize_lifecycle()
                 clear_stop_artifacts
                 write_state on faulted \
                     "compat-emergency boot recovered user and shell"
+                arm_boot_display_inactivity
                 return 0
             fi
             emergency_restore "compat-emergency boot restore failed" 1

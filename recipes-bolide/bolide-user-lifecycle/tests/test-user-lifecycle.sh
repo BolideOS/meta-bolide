@@ -514,11 +514,12 @@ assert_file "$TMP/linger.state" yes
 assert_file "$TMP/user.state" active
 assert_file "$TMP/var/mode" compat
 assert_file "$TMP/state/mode" compat
-assert_file "$TMP/display.state" off
-if grep -q '^display-on$' "$TMP/systemctl.log"; then
-    echo "boot initialization waited for powerd display while powerd was blocked behind it" >&2
+assert_file "$TMP/display.state" on
+display_on_count=$(grep -c '^display-on$' "$TMP/systemctl.log" || true)
+[ "$display_on_count" -eq 1 ] || {
+    echo "boot initialization did not arm the display inactivity once" >&2
     exit 1
-fi
+}
 grep -q '^busctl-hang:call$' "$TMP/systemctl.log"
 grep -q '^busctl-timeout:call$' "$TMP/systemctl.log"
 busctl_probe_count=$(grep -c '^busctl-shell-state:' \
