@@ -1,0 +1,261 @@
+From: BolideOS maintainers
+Date: Mon, 21 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Make the ringing alarm modal, with large labelled answers
+
+A swipe down closed the presenter window without answering timed, which
+re-fired the alarm and started a new presenter every few seconds, and the
+two small unlabelled icons were easy to miss. The presenter now blocks the
+system gestures from its first frame, shows large Dismiss and Snooze
+buttons, and every way out (buttons, power key, timeout) answers timed once
+and ends the process so the tone service that follows it stops too.
+The display also blanked while the alarm rang, because the compat service
+grants the voland display lease only to a system-bus owner of
+com.nokia.voland and the presenter owns that name on the session bus. The
+shell then closed the unanswered presenter 5 s later and timed re-fired it.
+The presenter now holds a renewed blanking pause while it rings.
+The 12-hour branch read an undefined `alarm` instead of the dialog.
+
+Upstream-Status: Inappropriate [BolideOS-specific alarm policy]
+---
+ alarmpresenter/main.qml | 179 ++++++++++++++++++++++++++++++++--------
+ 1 file changed, 130 insertions(+), 49 deletions(-)
+
+diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
+--- a/alarmpresenter/main.qml
++++ b/alarmpresenter/main.qml
+@@ -28,7 +28,13 @@
+ Application {
+     id: app
+     property var alarmDialog
+-    overridesSystemGestures: alarmDialog !== undefined && alarmDialog !== null
++    property bool answered: false
++    property bool gestureLock: false
++    // A ringing alarm is modal: it blocks the system swipes from its first
++    // frame, so only Dismiss, Snooze, the power key or the timeout leave it.
++    // Setting the flag on an item without a window crashes the application,
++    // so it follows gestureLock, which the timer below raises once there is one.
++    overridesSystemGestures: gestureLock && window !== null
+     leftIndicVisible: false
+     topIndicVisible: false
+ 
+@@ -40,6 +46,48 @@
+         else      return x;
+     }
+ 
++    // Every way out ends here. The process exits so the unit, and the tone
++    // service that follows it, stop with the alarm.
++    function finish() {
++        if (answered)
++            return
++        answered = true
++        autoSnoozeTimer.stop()
++        feedback.stop()
++        notificationSound.stop()
++        alarmHandler.dialogOnScreen = false
++        mceRequest.call("req_display_cancel_blanking_pause", undefined)
++        window.close()
++        quitTimer.start()
++    }
++
++    function dismissAlarm() {
++        if (alarmDialog !== undefined && alarmDialog !== null) {
++            // Disable the alarm if it is a singleshot
++            for(var i = 0; alarmModel.count > i; i++) {
++                if (alarmModel.get(i).alarmTime === (+twoDigits(alarmDialog.hour)+":"+twoDigits(alarmDialog.minute))) {
++                    if (alarmModel.get(i).alarmName === alarmDialog.title) {
++                        alarmModel.get(i).alarmEnabled = false;
++                    }
++                }
++            }
++            alarmDialog.dismiss()
++        }
++        finish()
++    }
++
++    function snoozeAlarm() {
++        if (alarmDialog !== undefined && alarmDialog !== null) {
++            if (alarmDialog.type === Alarm.Countdown) {
++                alarmDialog.enabled = true
++                alarmDialog.save()
++            } else {
++                alarmDialog.snooze()
++            }
++        }
++        finish()
++    }
++
+     AlarmsModel  { id: alarmModel }
+     AlarmHandler {
+         id: alarmHandler
+@@ -93,7 +141,7 @@
+                 font.pixelSize = UiScale.textPx(Dims.l(15))
+                 if(use12H.value) {
+                     var amPm = "AM";
+-                    if(alarm.hour >= 12)
++                    if(alarmDialog.hour >= 12)
+                         amPm = "PM";
+                     return twoDigits(alarmDialog.hour%12) + ":" + twoDigits(alarmDialog.minute) + amPm
+                 } else
+@@ -102,54 +150,63 @@
+         }
+     }
+ 
+-    IconButton {
++    // Large labelled buttons on opposite sides; the touch area reaches past
++    // the drawn button so a half-awake tap still lands.
++    Rectangle {
+         id: alarmDismiss
+-        iconName: "ios-checkmark-circle-outline"
++        objectName: "alarmDismiss"
++        width: Dims.l(36)
++        height: Dims.l(36)
++        radius: Dims.l(6)
++        color: "#1b5e20"
++        border.width: Dims.l(1)
++        border.color: "#ffffff"
+         anchors {
+             left: parent.left
++            leftMargin: Dims.l(2)
+             verticalCenter: parent.verticalCenter
+-            leftMargin: Dims.iconButtonMargin
++            verticalCenterOffset: -Dims.l(2)
+         }
+-        onClicked: {
+-            // Disable the alarm if it is a singleshot
+-            for(var i = 0; alarmModel.count > i; i++) {
+-                if (alarmModel.get(i).alarmTime === (+twoDigits(alarmDialog.hour)+":"+twoDigits(alarmDialog.minute))) {
+-                    if (alarmModel.get(i).alarmName === alarmDialog.title) {
+-                        alarmModel.get(i).alarmEnabled = false;
+-                    }
+-                }
+-            }
+-            feedback.stop()
+-            if(alarmDialog !== undefined && alarmDialog !== null)
+-                alarmDialog.dismiss()
+-            alarmTimeField.text = ""
+-            alarmHandler.dialogOnScreen = false
+-            window.close()
++        Label {
++            anchors.centerIn: parent
++            renderType: Text.NativeRendering
++            font.pixelSize: UiScale.textPx(Dims.l(8))
++            font.bold: true
++            text: qsTr("Dismiss")
++        }
++        MouseArea {
++            anchors.fill: parent
++            anchors.margins: -Dims.l(3)
++            onClicked: app.dismissAlarm()
+         }
+     }
+ 
+-    IconButton {
++    Rectangle {
+         id: alarmSnooze
+-        iconName: visible && alarmDialog.type === Alarm.Countdown ? "ios-refresh-circle-outline" : "ios-sleep-circle-outline"
++        objectName: "alarmSnooze"
++        width: Dims.l(36)
++        height: Dims.l(36)
++        radius: Dims.l(6)
++        color: "#0d3b66"
++        border.width: Dims.l(1)
++        border.color: "#ffffff"
+         anchors {
+             right: parent.right
++            rightMargin: Dims.l(2)
+             verticalCenter: parent.verticalCenter
+-            rightMargin: Dims.iconButtonMargin
++            verticalCenterOffset: -Dims.l(2)
+         }
+-        visible: alarmDialog !== undefined && alarmDialog !== null
+-        onClicked: {
+-            feedback.stop()
+-            if(alarmDialog !== undefined && alarmDialog !== null) {
+-                if (alarmDialog.type === Alarm.Countdown) {
+-                    alarmDialog.enabled = true
+-                    alarmDialog.save()
+-                } else {
+-                    alarmDialog.snooze()
+-                    alarmTimeField.text = ""
+-                }
+-            }
+-            alarmHandler.dialogOnScreen = false
+-            window.close()
++        Label {
++            anchors.centerIn: parent
++            renderType: Text.NativeRendering
++            font.pixelSize: UiScale.textPx(Dims.l(8))
++            font.bold: true
++            text: alarmDialog && alarmDialog.type === Alarm.Countdown ? qsTr("Restart") : qsTr("Snooze")
++        }
++        MouseArea {
++            anchors.fill: parent
++            anchors.margins: -Dims.l(3)
++            onClicked: app.snoozeAlarm()
+         }
+     }
+ 
+@@ -172,12 +229,42 @@
+         id: autoSnoozeTimer
+         interval: 30000
+         onTriggered: {
+-            feedback.stop()
+             if(alarmDialog !== undefined && alarmDialog !== null)
+                 alarmDialog.close()
+-            alarmTimeField.text = ""
+-            alarmHandler.dialogOnScreen = false
+-            window.close()
++            app.finish()
++        }
++    }
++
++    // Leaves time for the answer to reach timed before the process exits.
++    Timer {
++        id: quitTimer
++        interval: 600
++        onTriggered: Qt.quit()
++    }
++
++    // The display must stay on while the alarm rings: once it blanks, the
++    // shell closes the presenter without answering and timed re-fires it.
++    // The compat service only grants the voland display lease on the system
++    // bus, so ask for a blanking pause, renewed well inside its 60 s lease.
++    Timer {
++        id: keepDisplayTimer
++        interval: 20000
++        repeat: true
++        running: !app.answered
++        triggeredOnStart: true
++        onTriggered: mceRequest.call("req_display_blanking_pause", undefined)
++    }
++
++    Timer {
++        id: gestureLockTimer
++        interval: 50
++        repeat: true
++        running: true
++        onTriggered: {
++            if (window) {
++                app.gestureLock = true
++                stop()
++            }
+         }
+     }
+ 
+@@ -189,14 +276,8 @@
+         signalsEnabled: true
+ 
+         function alarm_ui_feedback_ind(event) {
+-            if (event == "powerkey") {
+-                feedback.stop()
+-                if(alarmDialog !== undefined && alarmDialog !== null)
+-                    alarmDialog.snooze()
+-                alarmTimeField.text = ""
+-                alarmHandler.dialogOnScreen = false
+-                window.close()
+-            }
++            if (event == "powerkey")
++                app.snoozeAlarm()
+         }
+     }
+ 

@@ -155,6 +155,16 @@ BOLIDE_ALARM_RENEW_SECONDS=2 BOLIDE_ALARM_LOOP_SECONDS=0.3 \
 grep -q 'RenewAudioLease si lease-7 60000' "$FAKE_DIR/busctl.log" ||
     fail "lease not renewed while the alarm rings"
 
+# The failsafe ends a tone nobody answered, restores the volume and releases
+# the lease without needing a signal.
+reset
+rc=0
+BOLIDE_ALARM_MAX_RING_SECONDS=1 BOLIDE_ALARM_LOOP_SECONDS=0.3 \
+    timeout -s KILL 6 sh "$TONE_SH" || rc=$?
+[ "$rc" -eq 0 ] || fail "failsafe did not stop the tone by itself (rc=$rc)"
+grep -q 'ReleaseAudioLease s lease-7' "$FAKE_DIR/busctl.log" || fail "lease not released by the failsafe"
+grep -q 'remove-sample bolide-alarm' "$FAKE_DIR/pactl.log" || fail "sample not removed by the failsafe"
+
 # Failure paths stay silent, exit 0 and never keep a lease.
 reset
 touch "$FAKE_DIR/lease-refused"

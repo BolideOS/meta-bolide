@@ -4,8 +4,11 @@
 # powerd, waits for PulseAudio, then loops the alarm sample until it is
 # stopped. It runs as bolide-alarm-tone.service, which follows
 # alarmpresenter.service, so dismiss, snooze and the presenter's 30 s
-# auto-snooze all end the tone and release the lease. Every failure path exits
-# quietly: the haptic alarm must never depend on this script.
+# auto-snooze all end the tone and release the lease. As a failsafe it also
+# stops by itself after MAX_RING_SECONDS, so a presenter that outlives its
+# window or keeps respawning can never ring a household awake for minutes.
+# Every failure path exits quietly: the haptic alarm must never depend on this
+# script.
 
 set -u
 
@@ -26,6 +29,8 @@ LOOP_SECONDS=${BOLIDE_ALARM_LOOP_SECONDS:-1.5}
 START_VOLUME_PERCENT=${BOLIDE_ALARM_START_VOLUME_PERCENT:-20}
 MAX_VOLUME_PERCENT=${BOLIDE_ALARM_MAX_VOLUME_PERCENT:-40}
 RAMP_SECONDS=${BOLIDE_ALARM_RAMP_SECONDS:-20}
+# Longer than the presenter's 30 s auto-snooze, so it never cuts a live alarm.
+MAX_RING_SECONDS=${BOLIDE_ALARM_MAX_RING_SECONDS:-90}
 
 lease_id=
 saved_volume=
@@ -104,7 +109,9 @@ prepare_volume_for_alarm
 since_renew=0
 while "$PACTL" play-sample "$SAMPLE" >/dev/null 2>&1; do
     sleep "$LOOP_SECONDS"
-    set_level "$(level_after $(($(date +%s) - start_time)))"
+    elapsed=$(($(date +%s) - start_time))
+    [ "$elapsed" -ge "$MAX_RING_SECONDS" ] && break
+    set_level "$(level_after "$elapsed")"
     since_renew=$((since_renew + 2))
     if [ "$since_renew" -ge "$RENEW_EVERY_SECONDS" ]; then
         "$LEASE" renew "$lease_id" "$LEASE_TTL_MS" >/dev/null 2>&1
