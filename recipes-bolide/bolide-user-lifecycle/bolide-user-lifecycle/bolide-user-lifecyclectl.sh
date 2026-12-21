@@ -318,6 +318,41 @@ powerd_display_is_on()
             grep -q '"display_on":true'
 }
 
+powerd_last_physical_off_ms()
+{
+    local reply
+    reply=$(powerd_display_state) || return 1
+    printf '%s\n' "$reply" |
+        sed -n 's/.*"last_physical_off_unix_ms":\([0-9][0-9]*\).*/\1/p' |
+        head -n 1
+}
+
+# A display=on compat request is stale when the user pressed the key to turn
+# the panel off after the request was issued: restoring it would light the
+# panel again right after the key-off. A missing or unreadable powerd value
+# keeps the old behaviour (restore).
+compat_display_superseded()
+{
+    local request=$1
+    local issued
+    local off_ms
+    local off_seconds
+    issued=$(request_value "$request" issued_unix 2>/dev/null) || return 1
+    case "$issued" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    off_ms=$(powerd_last_physical_off_ms) || return 1
+    case "$off_ms" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    off_seconds=${off_ms%???}
+    [ -n "$off_seconds" ] || return 1
+    [ "$off_seconds" -ge "$issued" ] || return 1
+    log_event info compat-display-superseded \
+        "issued_unix=$issued last_physical_off_ms=$off_ms" || true
+    return 0
+}
+
 powerd_display_on()
 {
     "$DBUS_SEND_BIN" --system --print-reply --reply-timeout=5000 \
@@ -1311,6 +1346,8 @@ consume_request()
         fi
         if [ "$preserve_display" -eq 1 ]; then
             write_state unchanged unchanged compat-request-applied-display-preserved
+        elif compat_display_superseded "$processing"; then
+            write_state unchanged unchanged compat-request-applied-display-superseded
         elif restore_display; then
             write_state on on compat-request-applied
         else

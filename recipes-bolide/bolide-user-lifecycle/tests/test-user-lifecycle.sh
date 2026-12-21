@@ -346,13 +346,17 @@ case "$*" in
         echo 'boolean false'
         ;;
     *GetDisplayState*)
+        extra=
+        if [ -n "${TEST_LAST_PHYSICAL_OFF_MS:-}" ]; then
+            extra=",\"last_physical_off_unix_ms\":$TEST_LAST_PHYSICAL_OFF_MS"
+        fi
         if [ "${TEST_DISPLAY_READBACK_OFF:-0}" -eq 0 ] &&
             [ "$(cat "$TEST_ROOT/display.state")" = on ]; then
             printf '%s\n' \
-                'string "{"state_status":"applied","display_on":true}"'
+                "string \"{\"state_status\":\"applied\",\"display_on\":true$extra}\""
         else
             printf '%s\n' \
-                'string "{"state_status":"applied","display_on":false}"'
+                "string \"{\"state_status\":\"applied\",\"display_on\":false$extra}\""
         fi
         ;;
     *RequestDisplayState*)
@@ -832,6 +836,43 @@ for display_failure in TEST_DISPLAY_REQUEST_FAIL TEST_DISPLAY_READBACK_OFF; do
         "compat request display restore failed; user UI retained"
     [ "$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)" -eq "$display_restart_count" ]
 done
+write_compat_request
+sh "$CONTROLLER" consume-request
+assert_file "$TMP/display.state" on
+
+# A display=on compat request issued before a physical key-off is stale: the
+# user session still starts but the panel must stay dark.
+echo off > "$TMP/display.state"
+write_compat_request
+stale_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+stale_display_count=$(grep -c '^display-on$' "$TMP/systemctl.log" || true)
+TEST_LAST_PHYSICAL_OFF_MS=1700000000500 sh "$CONTROLLER" consume-request
+assert_file "$TMP/display.state" off
+assert_file "$TMP/user.state" active
+assert_file "$TMP/state/applied" unchanged
+assert_file "$TMP/state/reason" compat-request-applied-display-superseded
+[ "$(grep -c '^display-on$' "$TMP/systemctl.log" || true)" -eq "$stale_display_count" ]
+[ "$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)" -eq "$stale_restart_count" ]
+[ -e "$BOLIDE_USER_STATE_DIR/last-compat.request" ]
+
+# A key-off before the request, no key-off yet, an unknown value or an older
+# powerd without the field all keep the display restore.
+for last_off in 1699999999999 0 null ""; do
+    echo off > "$TMP/display.state"
+    write_compat_request
+    TEST_LAST_PHYSICAL_OFF_MS=$last_off sh "$CONTROLLER" consume-request
+    assert_file "$TMP/display.state" on
+    assert_file "$TMP/state/applied" on
+    assert_file "$TMP/state/reason" compat-request-applied
+done
+
+# The stale check never applies to a display=preserve request.
+echo off > "$TMP/display.state"
+write_compat_request
+printf 'display=preserve\n' >> "$BOLIDE_USER_REQUEST_FILE"
+TEST_LAST_PHYSICAL_OFF_MS=1700000000500 sh "$CONTROLLER" consume-request
+assert_file "$TMP/display.state" off
+assert_file "$TMP/state/reason" compat-request-applied-display-preserved
 write_compat_request
 sh "$CONTROLLER" consume-request
 assert_file "$TMP/display.state" on
