@@ -1,9 +1,11 @@
 [Unit]
 Description=BolideOS alarm tone
 # Follows the alarm presenter: dismiss, snooze and the presenter's own
-# auto-snooze stop the presenter, which stops this unit and releases the audio
-# lease. After= keeps the tone from delaying the haptic alarm.
-PartOf=alarmpresenter.service
+# auto-snooze make the presenter exit, which stops this unit and releases the
+# audio lease. BindsTo, not PartOf: PartOf only follows a stop job, and the
+# presenter ends by exiting on its own, which left the tone ringing until the
+# failsafe. After= keeps the tone from delaying the haptic alarm.
+BindsTo=alarmpresenter.service
 After=alarmpresenter.service
 
 [Service]

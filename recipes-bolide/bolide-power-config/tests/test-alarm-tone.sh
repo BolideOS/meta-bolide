@@ -190,7 +190,7 @@ BOLIDE_ALARM_TONE="$TMP/missing.wav" sh "$TONE_SH" || fail "missing tone must no
 # --- packaging -------------------------------------------------------------
 UNIT="$FILES/bolide-alarm-tone.service"
 DROPIN="$FILES/alarmpresenter-tone.conf"
-grep -Fxq 'PartOf=alarmpresenter.service' "$UNIT" || fail "tone unit must follow the presenter"
+grep -Fxq 'BindsTo=alarmpresenter.service' "$UNIT" || fail "tone unit must stop when the presenter exits"
 grep -Fxq 'After=alarmpresenter.service' "$UNIT" || fail "tone must not delay the presenter"
 grep -Fxq 'ExecStart=/usr/libexec/bolide-alarm-tone' "$UNIT" || fail "tone ExecStart"
 if grep -q '^\[Install\]' "$UNIT"; then fail "tone unit must not be boot-enabled"; fi
