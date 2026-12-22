@@ -14,25 +14,31 @@ com.nokia.voland and the presenter owns that name on the session bus. The
 shell then closed the unanswered presenter 5 s later and timed re-fired it.
 The presenter now holds a renewed blanking pause while it rings.
 The 12-hour branch read an undefined `alarm` instead of the dialog.
+The label under the icon showed the time the alarm was set for, so a
+snoozed alarm ringing again read as stale, and an alarm without a stored
+time of day read 00:00. The large time is now the current time, and the
+time the alarm was set for sits below the buttons behind a bell, hidden
+when the alarm has no stored time of day.
 After a deep-suspend wake the presenter starts about 14 s late and the tone
 a further 10-25 s after that, so the 30 s auto-snooze left only about 10 s
 of faint tone; it is now 90 s, which keeps at least a minute of tone.
 
 Upstream-Status: Inappropriate [BolideOS-specific alarm policy]
 ---
- alarmpresenter/main.qml | 179 ++++++++++++++++++++++++++++++++--------
- 1 file changed, 130 insertions(+), 49 deletions(-)
+ alarmpresenter/main.qml | 254 +++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 183 insertions(+), 71 deletions(-)
 
 diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
 --- a/alarmpresenter/main.qml
 +++ b/alarmpresenter/main.qml
-@@ -28,7 +28,13 @@
+@@ -28,7 +28,14 @@
  Application {
      id: app
      property var alarmDialog
 -    overridesSystemGestures: alarmDialog !== undefined && alarmDialog !== null
 +    property bool answered: false
 +    property bool gestureLock: false
++    property date now: new Date()
 +    // A ringing alarm is modal: it blocks the system swipes from its first
 +    // frame, so only Dismiss, Snooze, the power key or the timeout leave it.
 +    // Setting the flag on an item without a window crashes the application,
@@ -41,7 +47,7 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
      leftIndicVisible: false
      topIndicVisible: false
  
-@@ -40,6 +46,48 @@
+@@ -40,6 +47,48 @@
          else      return x;
      }
  
@@ -90,16 +96,57 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
      AlarmsModel  { id: alarmModel }
      AlarmHandler {
          id: alarmHandler
-@@ -93,7 +141,7 @@
-                 font.pixelSize = UiScale.textPx(Dims.l(15))
-                 if(use12H.value) {
-                     var amPm = "AM";
+@@ -64,92 +113,124 @@
+         anchors.fill: parent
+     }
+ 
+-    StatusPage {
+-        icon: (alarmDialog && (alarmDialog.type === Alarm.Countdown)) ? "ios-timer-outline" : "ios-alarm-outline"
+-    }
+-
++    // The large time is the current time. The time the alarm was set for sits
++    // below the answers behind a bell, so after a snooze it cannot be taken
++    // for the current time; an alarm without a stored time of day reads
++    // 00:00 and shows nothing there.
+     Label {
+         id: alarmTimeField
+         height: Dims.h(44)
+         width: Dims.l(62)
+         anchors {
+-            bottom: parent.bottom
++            top: parent.top
+             horizontalCenter: parent.horizontalCenter
+         }
+         renderType: Text.NativeRendering
+         horizontalAlignment: Text.AlignHCenter
+         verticalAlignment: Text.AlignVCenter
+-        wrapMode: Text.WordWrap
+-        lineHeight: Dims.l(0.2)
++        font.pixelSize: UiScale.textPx(Dims.l(15))
+         text: {
+-            if (alarmDialog == undefined || alarmDialog == null) {
+-                return ""
+-            }
+-            else if (alarmDialog.type === Alarm.Calendar || alarmDialog.type === Alarm.Countdown) {
+-                font.pixelSize = UiScale.textPx(Dims.l(8))
+-                return alarmDialog.title
+-            }
+-            else {
+-                font.pixelSize = UiScale.textPx(Dims.l(15))
+-                if(use12H.value) {
+-                    var amPm = "AM";
 -                    if(alarm.hour >= 12)
-+                    if(alarmDialog.hour >= 12)
-                         amPm = "PM";
-                     return twoDigits(alarmDialog.hour%12) + ":" + twoDigits(alarmDialog.minute) + amPm
-                 } else
-@@ -102,54 +150,63 @@
+-                        amPm = "PM";
+-                    return twoDigits(alarmDialog.hour%12) + ":" + twoDigits(alarmDialog.minute) + amPm
+-                } else
+-                    return twoDigits(alarmDialog.hour) + ":" + twoDigits(alarmDialog.minute)
+-            }
++            var h = app.now.getHours()
++            var m = app.now.getMinutes()
++            if(use12H.value)
++                return twoDigits(h%12 === 0 ? 12 : h%12) + ":" + twoDigits(m) + (h >= 12 ? "PM" : "AM")
++            else
++                return twoDigits(h) + ":" + twoDigits(m)
          }
      }
  
@@ -169,8 +216,25 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
              verticalCenter: parent.verticalCenter
 -            rightMargin: Dims.iconButtonMargin
 +            verticalCenterOffset: -Dims.l(2)
++        }
++        Label {
++            anchors.centerIn: parent
++            renderType: Text.NativeRendering
++            font.pixelSize: UiScale.textPx(Dims.l(8))
++            font.bold: true
++            text: alarmDialog && alarmDialog.type === Alarm.Countdown ? qsTr("Restart") : qsTr("Snooze")
          }
--        visible: alarmDialog !== undefined && alarmDialog !== null
++        MouseArea {
++            anchors.fill: parent
++            anchors.margins: -Dims.l(3)
++            onClicked: app.snoozeAlarm()
++        }
++    }
++
++    Row {
++        id: alarmSetTime
++        objectName: "alarmSetTime"
+         visible: alarmDialog !== undefined && alarmDialog !== null
 -        onClicked: {
 -            feedback.stop()
 -            if(alarmDialog !== undefined && alarmDialog !== null) {
@@ -181,24 +245,42 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
 -                    alarmDialog.snooze()
 -                    alarmTimeField.text = ""
 -                }
--            }
++                 && alarmDialog.type === Alarm.Clock
++                 && (alarmDialog.hour !== 0 || alarmDialog.minute !== 0)
++        spacing: Dims.l(2)
++        anchors {
++            horizontalCenter: parent.horizontalCenter
++            bottom: parent.bottom
++            bottomMargin: Dims.h(12)
++        }
++        Icon {
++            anchors.verticalCenter: parent.verticalCenter
++            width: Dims.l(12)
++            height: Dims.l(12)
++            name: "ios-notifications"
++        }
++        Label {
++            anchors.verticalCenter: parent.verticalCenter
++            renderType: Text.NativeRendering
++            font.pixelSize: UiScale.textPx(Dims.l(12))
++            text: {
++                if (!alarmDialog)
++                    return ""
++                var h = alarmDialog.hour
++                var m = alarmDialog.minute
++                if(use12H.value)
++                    return twoDigits(h%12 === 0 ? 12 : h%12) + ":" + twoDigits(m) + (h >= 12 ? "PM" : "AM")
++                else
++                    return twoDigits(h) + ":" + twoDigits(m)
+             }
 -            alarmHandler.dialogOnScreen = false
 -            window.close()
-+        Label {
-+            anchors.centerIn: parent
-+            renderType: Text.NativeRendering
-+            font.pixelSize: UiScale.textPx(Dims.l(8))
-+            font.bold: true
-+            text: alarmDialog && alarmDialog.type === Alarm.Countdown ? qsTr("Restart") : qsTr("Snooze")
-+        }
-+        MouseArea {
-+            anchors.fill: parent
-+            anchors.margins: -Dims.l(3)
-+            onClicked: app.snoozeAlarm()
          }
      }
  
-@@ -172,12 +229,42 @@
+@@ -170,14 +251,51 @@
+ 
+     Timer {
          id: autoSnoozeTimer
 -        interval: 30000
 +        interval: 90000
@@ -211,6 +293,13 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
 -            window.close()
 +            app.finish()
 +        }
++    }
++
++    Timer {
++        interval: 1000
++        repeat: true
++        running: !app.answered
++        onTriggered: app.now = new Date()
 +    }
 +
 +    // Leaves time for the answer to reach timed before the process exits.
@@ -246,7 +335,7 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
          }
      }
  
-@@ -189,14 +276,8 @@
+@@ -189,14 +307,8 @@
          signalsEnabled: true
  
          function alarm_ui_feedback_ind(event) {
