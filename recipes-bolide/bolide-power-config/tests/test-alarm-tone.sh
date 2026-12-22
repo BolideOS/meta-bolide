@@ -115,11 +115,11 @@ grep -q 'AcquireDetachedAudioLease si alarm 60000' "$FAKE_DIR/busctl.log" ||
 grep -q 'ReleaseAudioLease s lease-7' "$FAKE_DIR/busctl.log" || fail "lease not released on stop"
 # The alarm starts quiet, ignores the 30 % master volume as a floor, and
 # restores the master afterwards.
-grep -q 'set-sink-volume @DEFAULT_SINK@ 20%' "$FAKE_DIR/pactl.log" || fail "alarm did not start quiet"
+grep -q 'set-sink-volume @DEFAULT_SINK@ 6%' "$FAKE_DIR/pactl.log" || fail "alarm did not start quiet"
 grep -q 'set-sink-volume @DEFAULT_SINK@ 30%' "$FAKE_DIR/pactl.log" || fail "volume not restored"
 if grep -q 'set-sink-volume @DEFAULT_SINK@ 70%' "$FAKE_DIR/pactl.log"; then fail "old 70 % floor still applied"; fi
 first_volume=$(grep '^set-sink-volume' "$FAKE_DIR/pactl.log" | head -n 1)
-[ "$first_volume" = 'set-sink-volume @DEFAULT_SINK@ 20%' ] || fail "first level was '$first_volume'"
+[ "$first_volume" = 'set-sink-volume @DEFAULT_SINK@ 6%' ] || fail "first level was '$first_volume'"
 last_volume=$(grep '^set-sink-volume' "$FAKE_DIR/pactl.log" | tail -n 1)
 [ "$last_volume" = 'set-sink-volume @DEFAULT_SINK@ 30%' ] || fail "master volume must be restored last"
 

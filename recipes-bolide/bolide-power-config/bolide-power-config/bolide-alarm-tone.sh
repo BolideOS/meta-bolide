@@ -23,11 +23,13 @@ LOOP_SECONDS=${BOLIDE_ALARM_LOOP_SECONDS:-1.5}
 # The alarm sets its own level instead of inheriting the master volume, which
 # defaults to 100 % and woke a household. It starts quiet and rises to a cap
 # over the ramp, so the haptic alarm does the waking and the tone only backs
-# it up. The sink volume is cubic: 20 % is about -42 dB, 40 % about -24 dB.
+# it up. The sink volume is cubic: 6 % is about -73 dB, 12 % about -55 dB.
+# The 20 % to 40 % first default (-42 to -24 dB) still woke people in the
+# next room; the 6 % to 12 % pair was rated "about right" on the watch.
 # The level is applied whatever the master volume or mute is, so a muted or
 # near-silent watch still rings and a loud one never blasts.
-START_VOLUME_PERCENT=${BOLIDE_ALARM_START_VOLUME_PERCENT:-20}
-MAX_VOLUME_PERCENT=${BOLIDE_ALARM_MAX_VOLUME_PERCENT:-40}
+START_VOLUME_PERCENT=${BOLIDE_ALARM_START_VOLUME_PERCENT:-6}
+MAX_VOLUME_PERCENT=${BOLIDE_ALARM_MAX_VOLUME_PERCENT:-12}
 RAMP_SECONDS=${BOLIDE_ALARM_RAMP_SECONDS:-20}
 # Counted from the tone's own start, which is never before the presenter's, so
 # it never ends before the presenter's 90 s auto-snooze does.
