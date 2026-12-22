@@ -14,6 +14,9 @@ com.nokia.voland and the presenter owns that name on the session bus. The
 shell then closed the unanswered presenter 5 s later and timed re-fired it.
 The presenter now holds a renewed blanking pause while it rings.
 The 12-hour branch read an undefined `alarm` instead of the dialog.
+After a deep-suspend wake the presenter starts about 14 s late and the tone
+a further 10-25 s after that, so the 30 s auto-snooze left only about 10 s
+of faint tone; it is now 90 s, which keeps at least a minute of tone.
 
 Upstream-Status: Inappropriate [BolideOS-specific alarm policy]
 ---
@@ -197,7 +200,8 @@ diff --git a/alarmpresenter/main.qml b/alarmpresenter/main.qml
  
 @@ -172,12 +229,42 @@
          id: autoSnoozeTimer
-         interval: 30000
+-        interval: 30000
++        interval: 90000
          onTriggered: {
 -            feedback.stop()
              if(alarmDialog !== undefined && alarmDialog !== null)
