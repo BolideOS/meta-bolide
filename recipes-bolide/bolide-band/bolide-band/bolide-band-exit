@@ -1,0 +1,115 @@
+#!/bin/sh
+# bolide-band-exit: returns the sensor-hub MCU from BAND to NORMAL after boot; inert without the entry marker.
+STATE=/var/lib/bolide-power-saver
+MARK=$STATE/entered
+LOGF=$STATE/exit.log
+LAST=$STATE/exit-reset-last
+SNS=/dev/snshub_data
+RESET=/sys/devices/platform/soc/soc:oppo,sensor-hub/reset
+ABIN=/system/bin
+FRAME=/tmp/bolide-band-exit.f373
+HRFRAME=/tmp/bolide-band-exit.f372hr
+MIN_CLOCK=1767225600
+
+nap() { sleep "$1"; }
+say() { echo "STAGE: $*"; }
+rd() { cat "$1" 2>/dev/null; }
+andro() { c=$1; shift; if command -v "$c" >/dev/null 2>&1; then "$c" "$@"; else "$ABIN/$c" "$@"; fi; }
+is_sns() { [ -c "$SNS" ]; }
+ensure_daemon() { # ensure_daemon <max-seconds>: the daemon is the only thing that talks SPI to the MCU
+  # bolide-powerd's startup can stop it between the start request and the poll, so the request is repeated every 5 s while it is not running
+  i=0; started=0
+  while [ "$i" -lt "$1" ]; do
+    if [ "$(andro getprop init.svc.deamonserver)" = running ]; then
+      if [ "$started" = 1 ]; then nap 3; fi
+      return 0
+    fi
+    if [ $((i % 5)) -eq 0 ]; then say "daemon-start"; andro setprop ctl.start deamonserver; started=1; fi
+    nap 1; i=$((i + 1))
+  done
+  return 1
+}
+
+say() { echo "$(date +%s) $*" >> "$LOGF"; logger -t bolide-band-exit "$*" 2>/dev/null; echo "$*"; }
+[ -e "$MARK" ] || { echo "no-marker"; exit 0; }
+vi() { # varint as octal escapes
+  v=$1; o=
+  while [ "$v" -ge 128 ]; do o="$o\\$(printf %03o $(( (v & 127) | 128 )))"; v=$(( v >> 7 )); done
+  printf '%s' "$o\\$(printf %03o "$v")"
+}
+mkframe() { # {u16 id=373; u16 size} + oppo_mcu_mode_t{sysTime{epoch, tz-minutes east-positive}}
+  ep=$(date +%s); z=$(date +%z)
+  sg=${z%"${z#?}"}; r=${z#?}; hh=${r%??}; mm=${r#??}
+  hh=${hh#0}; mm=${mm#0}; hh=${hh:-0}; mm=${mm:-0}
+  tz=$((hh * 60 + mm)); if [ "$sg" = "-" ]; then tz=$((0 - tz)); fi
+  sys="\\010$(vi "$ep")"
+  if [ "$tz" -ne 0 ]; then zz=$(( (tz << 1) ^ (tz >> 31) )); sys="$sys\\030$(vi "$zz")"; fi
+  L=$(( ${#sys} / 4 )); size=$((L + 2))
+  printf "\\165\\001\\$(printf %03o $size)\\000\\022\\$(printf %03o $L)$sys" > "$FRAME"
+}
+try_send() {
+  mkframe || return 1
+  is_sns || return 1
+  fsz=$(wc -c < "$FRAME"); fsz=$((fsz + 0))
+  dd if="$FRAME" of="$SNS" bs="$fsz" count=1 2>/dev/null
+}
+i=0
+while [ "$(date +%s)" -lt "$MIN_CLOCK" ]; do
+  i=$((i + 1)); if [ "$i" -gt 60 ]; then say "FAIL clock-unset"; exit 1; fi
+  nap 1
+done
+# One line per window that ran with the AP powered off: the step counter the AP can read restarts at the MCU reset
+# below, so bolide-powerd turns this line into an explicit "steps unknown for this window" marker.
+# Never fails the exit.
+WINLOG=$STATE/band-windows.log
+record_window() {
+  read -r st ep rest < "$MARK" 2>/dev/null
+  case "$st" in enter|enter-reset) ;; *) return 0 ;; esac
+  case "$ep" in ''|*[!0-9]*) return 0 ;; esac
+  wnow=$(date +%s)
+  [ "$wnow" -gt "$ep" ] || return 0
+  bid=$(tr -d '\n ' < /proc/sys/kernel/random/boot_id 2>/dev/null)
+  line="enter=$ep exit=$wnow stage=$st"
+  [ -z "$bid" ] || line="$line boot_id=$bid"
+  { echo "$line" >> "$WINLOG"; } 2>/dev/null || return 0
+  if [ "$(wc -l < "$WINLOG" 2>/dev/null)" -gt 200 ]; then
+    tail -n 100 "$WINLOG" > "$WINLOG.tmp" 2>/dev/null && mv "$WINLOG.tmp" "$WINLOG" 2>/dev/null
+  fi
+  return 0
+}
+# A window entered with the heart-rate switch off (marker "enter <epoch> hr0") left the MCU's one persisted switch at 0, and
+# the reset below boots NORMAL with it: turn it back on so NORMAL keeps recording.
+# Best effort, never fails the exit.
+hr_restore() {
+  read -r _s _e _r < "$MARK" 2>/dev/null
+  case " $_r " in *" hr0 "*) ;; *) return 0 ;; esac
+  printf '\164\001\012\000\010\007\062\006\010\004\052\002\010\001' > "$HRFRAME" 2>/dev/null || { say "hr-restore ok=0"; return 0; }
+  hn=0; hok=0
+  while [ "$hn" -lt 4 ]; do
+    if is_sns && dd if="$HRFRAME" of="$SNS" bs=14 count=1 2>/dev/null; then hok=1; break; fi
+    hn=$((hn + 1)); nap 3
+  done
+  rm -f "$HRFRAME"
+  say "hr-restore ok=$hok"
+  return 0
+}
+ensure_daemon 60 || { say "FAIL daemon-not-running"; exit 1; }
+nap 2
+first=0; n=0
+while [ "$n" -lt 2 ]; do if try_send; then first=1; break; fi; n=$((n + 1)); nap 2; done
+say "373 first-send ok=$first"
+now=$(date +%s); last=$(cat "$LAST" 2>/dev/null); last=${last:-0}
+if [ $((now - last)) -lt 120 ]; then say "FAIL reset-guard last=$last"; exit 1; fi
+[ -w "$RESET" ] || { say "FAIL no-reset-node"; exit 1; }
+echo "$now" > "$LAST"; sync
+echo 1 > "$RESET" || { say "FAIL reset-write"; exit 1; }
+say "mcu-reset issued"
+nap 6
+n=0; ok=0
+while [ "$n" -lt 12 ]; do
+  if ensure_daemon 10 && try_send; then ok=1; break; fi
+  n=$((n + 1)); nap 5
+done
+if [ "$ok" = 1 ]; then hr_restore; record_window; rm -f "$MARK"; say "PASS mcu-normal marker-removed"; exit 0; fi
+say "FAIL 373-after-reset marker-kept"
+exit 1

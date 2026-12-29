@@ -1,0 +1,15 @@
+[Unit]
+Description=Bolide bedtime Power Saver: enter BAND (AP off) with an RTC wake-up
+# Started on demand by bolide-powerd (`systemctl start --no-block`); there is no [Install] section: it is never enabled.
+# After=dsme.service dbus.service: the script feeds dsme over the system bus; at shutdown systemd stops this unit before dsme (reverse order), which then exits last with the fed wake-up event.
+After=dsme.service dbus.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/usr/libexec/bolide-band-enter
+TimeoutStartSec=25980
+# Every window's lines (including the charge_counter_uah snapshot just before power-off) must outlive the reboot: the journal is volatile, and that snapshot is the start of the window's drain measurement.
+# Its own file: `status` parses enter.log as a single run.
+StandardOutput=append:/var/lib/bolide-power-saver/band-enter.log
+StandardError=append:/var/lib/bolide-power-saver/band-enter.log

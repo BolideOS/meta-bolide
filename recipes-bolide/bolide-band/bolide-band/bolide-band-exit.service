@@ -1,0 +1,12 @@
+[Unit]
+Description=Return the Beluga sensor-hub MCU to NORMAL after a Power Saver (BAND) exit
+ConditionPathExists=/var/lib/bolide-power-saver/entered
+After=local-fs.target android-init.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bolide-band-exit
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,577 @@
+#!/bin/sh
+# bolide-band-enter: hand the watch to the sensor-hub MCU (BAND, AP powered off) with an RTC wake-up.  POSIX/BusyBox sh.
+# Started by bolide-powerd with a single-use request file; writes the snshub node only through `send`.  See README.md.
+W=/run/bolide/band/work
+SNS=/dev/snshub_data
+DISP=/sys/devices/virtual/graphics/fb0/mdss_fb_disp_en_gpio
+SUP=/sys/class/power_supply
+WAKE=/sys/power/wake_lock
+UNWAKE=/sys/power/wake_unlock
+RESET=/sys/devices/platform/soc/soc:oppo,sensor-hub/reset
+MOUNTS=/proc/mounts
+STATE=/var/lib/bolide-power-saver
+MARK=$STATE/entered
+HOOK=/usr/libexec/bolide-band-exit
+UNIT=/etc/systemd/system/bolide-band-exit.service
+ABIN=/system/bin
+MINBAT=8
+NEED_CHG=0
+MIN_CLOCK=1767225600
+HOLD=5
+RTC=/sys/class/rtc/rtc0
+RTCDEV=/dev/rtc0
+PONALARM=/sys/module/qpnp_rtc/parameters/poweron_alarm
+HELPER=/usr/libexec/bolide-rtc-alarm
+HELPER_SHA=@HELPER_SHA@
+REGMAP=/sys/kernel/debug/regmap/spmi0-00/registers
+PROCRTC=/proc/driver/rtc
+ARM_MIN_LEAD=180
+WAITU=0
+WAKEAFTER=0
+POWEROFF_WAIT=240
+DETACHED=0
+RES=FAIL
+WHY=aborted
+REV_OK=1
+LOCKED=0
+DONE=0
+
+nap() { sleep "$1"; }
+say() { echo "STAGE: $*"; }
+rd() { cat "$1" 2>/dev/null; }
+andro() { c=$1; shift; if command -v "$c" >/dev/null 2>&1; then "$c" "$@"; else "$ABIN/$c" "$@"; fi; }
+is_sns() { [ -c "$SNS" ]; }
+ensure_daemon() { # ensure_daemon <max-seconds>: the daemon is the only thing that talks SPI to the MCU
+  i=0; started=0
+  while [ "$i" -lt "$1" ]; do
+    if [ "$(andro getprop init.svc.deamonserver)" = running ]; then
+      if [ "$started" = 1 ]; then nap 3; fi
+      return 0
+    fi
+    if [ "$started" = 0 ]; then say "daemon-start"; andro setprop ctl.start deamonserver; started=1; fi
+    nap 1; i=$((i + 1))
+  done
+  return 1
+}
+
+derr() { dmesg 2>/dev/null | tail -n 300 | grep -c -i -e 'no response' -e 'write failed'; }
+fs_of() { awk -v p="$1" '{ m = $2; if (m == "/" || p == m || index(p, m "/") == 1) if (length(m) >= best) { best = length(m); t = $3 } } END { print t }' "$MOUNTS"; }
+pre_check() {
+  bad=
+  cap=$(rd "$SUP/battery/capacity"); cap=${cap:-0}
+  chg=0
+  for s in usb pc_port dc; do [ "$(rd "$SUP/$s/online")" = 1 ] && chg=1; done
+  now=$(date +%s)
+  ds=$(andro getprop init.svc.deamonserver)
+  echo "PF capacity=$cap"
+  echo "PF voltage_uv=$(rd "$SUP/battery/voltage_now")"
+  echo "PF status=$(rd "$SUP/battery/status")"
+  echo "PF charger=$chg"
+  echo "PF clock=$now"
+  echo "PF daemon=${ds:-unknown}"
+  if is_sns; then echo "PF sns_dev=yes"; else echo "PF sns_dev=no"; bad="$bad no-snshub-data"; fi
+  if [ -w "$DISP" ]; then echo "PF disp_en=yes"; else echo "PF disp_en=no"; fi
+  if [ -w "$WAKE" ]; then echo "PF wake_lock=yes"; else echo "PF wake_lock=no"; fi
+  if [ -w "$RESET" ]; then echo "PF reset_node=yes"; else echo "PF reset_node=no"; fi
+  if [ -e "$MARK" ]; then echo "PF marker=yes"; else echo "PF marker=no"; fi
+  if [ -x "$HOOK" ]; then echo "PF hook=yes"; else echo "PF hook=no"; fi
+  if command -v setsid >/dev/null 2>&1; then echo "PF detach=setsid"; elif command -v nohup >/dev/null 2>&1; then echo "PF detach=nohup"; else echo "PF detach=none"; fi
+  [ "$cap" -ge "$MINBAT" ] || bad="$bad battery-below-$MINBAT"
+  [ "$NEED_CHG" = 0 ] || [ "$chg" = 1 ] || bad="$bad charger-not-attached"
+  [ "$now" -ge "$MIN_CLOCK" ] || bad="$bad clock-unset"
+  [ -z "$bad" ]
+}
+# RTC power-on alarm support.  rtc0 has no `wakealarm` node (qpnp-rtc registers the RTC before it marks it wakeup
+# capable), so the alarm is set with the pinned helper's ioctls.  The kernel's own alarm read-back is a cached
+# copy, so the PMIC registers (regmap debugfs, read-only; lines are "AAAA: VV\n" = 9 bytes) are the only true
+# check that the hardware holds the alarm: preg reads exactly one of them and fails closed.
+kv() { for w in $2; do case "$w" in "$1="*) echo "${w#*=}"; return 0 ;; esac; done; return 1; }
+helper_state() { # absent | no-sha | sha-mismatch | unusable | ok  (never mutates anything)
+  [ -e "$HELPER" ] || { echo absent; return 0; }
+  [ -n "$HELPER_SHA" ] || { echo no-sha; return 0; }
+  [ "$(sha256sum "$HELPER" 2>/dev/null | cut -d' ' -f1)" = "$HELPER_SHA" ] || { echo sha-mismatch; return 0; }
+  [ -x "$HELPER" ] || chmod 700 "$HELPER" 2>/dev/null
+  if "$HELPER" read >/dev/null 2>&1; then echo ok; else echo unusable; fi
+}
+rtc_read() { RTC_OUT=$("$HELPER" read 2>"$W/rtc.err") || return 1; }
+rtc_now_s() { if rtc_read; then kv rtc_now "$RTC_OUT"; fi; }
+preg() { # preg <hex4>: one PMIC register as two hex digits; fails when it cannot be read exactly
+  [ -r "$REGMAP" ] || return 1
+  l=$(dd if="$REGMAP" bs=9 skip=$((0x$1)) count=1 2>/dev/null)
+  case "$l" in "$1: "[0-9a-f][0-9a-f]) echo "${l#*: }"; return 0 ;; esac
+  return 1
+}
+proc_field() { grep "^$1" "$PROCRTC" 2>/dev/null | head -n 1 | cut -d: -f2- | tr -d ' '; }
+rtc_ready() { # 0 when the alarm can be armed AND verified; otherwise RTC_WHY says what is missing
+  RTC_WHY=
+  [ -c "$RTCDEV" ] || { RTC_WHY=no-rtc-dev; return 1; }
+  case "$(rd "$RTC/name")" in *qpnp*) ;; *) RTC_WHY=rtc0-is-not-qpnp; return 1 ;; esac
+  [ -w "$PONALARM" ] || { RTC_WHY=poweron_alarm-not-writable; return 1; }
+  hs=$(helper_state)
+  [ "$hs" = ok ] || { RTC_WHY="helper-$hs"; return 1; }
+  te=$(preg 0880) || { RTC_WHY=pmic-regmap-unreadable; return 1; }
+  [ $((0x$te & 4)) -ne 0 ] || { RTC_WHY=pon-rtc-trigger-disabled; return 1; }
+  return 0
+}
+pmic_alarm_check() { # pmic_alarm_check <epoch>: the PMIC itself holds exactly this alarm, enabled, with the RTC power-on trigger on
+  c=$(preg 6146) || { say "pmic-alarm-ctrl-unreadable"; return 1; }
+  [ $((0x$c & 128)) -ne 0 ] || { say "pmic-alarm-not-enabled ctrl1=$c"; return 1; }
+  t=0; shf=0
+  for a in 6140 6141 6142 6143; do
+    b=$(preg $a) || { say "pmic-alarm-unreadable:$a"; return 1; }
+    t=$((t + (0x$b << shf))); shf=$((shf + 8))
+  done
+  [ "$t" = "$1" ] || { say "pmic-alarm-mismatch want=$1 pmic=$t"; return 1; }
+  te=$(preg 0880) || { say "pmic-trigger-unreadable"; return 1; }
+  [ $((0x$te & 4)) -ne 0 ] || { say "pmic-rtc-trigger-off trigger_en=$te"; return 1; }
+  say "pmic-alarm-ok alarm=$t ctrl1=$c trigger_en=$te"
+  return 0
+}
+rtc_report() { # read-only facts for preflight/status; rtc_alarm=ready only when the arm could be verified end to end
+  hs=$(helper_state)
+  if [ -c "$RTCDEV" ]; then echo "PF rtc_dev=yes"; else echo "PF rtc_dev=no"; fi
+  echo "PF rtc_name=$(rd "$RTC/name")"
+  echo "PF poweron_alarm=$(rd "$PONALARM")"
+  echo "PF rtc_helper=$hs"
+  if [ "$hs" = ok ] && rtc_read; then
+    echo "PF rtc_now=$(kv rtc_now "$RTC_OUT")"
+    echo "PF rtc_prev_alarm=$(kv alarm "$RTC_OUT")"
+    echo "PF rtc_prev_enabled=$(kv enabled "$RTC_OUT")"
+  fi
+  echo "PF rtc_alarm_irq=$(proc_field alarm_IRQ)"
+  te=$(preg 0880); rr=$(preg 08c0); pf=$(preg 08c5)
+  if [ -n "$te" ]; then echo "PF pmic_regmap=yes"; else echo "PF pmic_regmap=no"; fi
+  echo "PF pon_trigger_en=$te"
+  echo "PF pon_reason1=$rr"
+  echo "PF poff_reason1=$pf"
+  if rtc_ready; then echo "PF rtc_alarm=ready"; else echo "PF rtc_alarm=no"; fi
+  echo "PF rtc_why=$RTC_WHY"
+}
+lock() { [ -w "$WAKE" ] || return 1; echo bolide-band-test > "$WAKE" || return 1; LOCKED=1; }
+unlock() { if [ "$LOCKED" = 1 ]; then echo bolide-band-test > "$UNWAKE"; LOCKED=0; fi; return 0; }
+send() { # send <label> <file>: exactly one write() of the whole frame, retried once
+  n=$(wc -c < "$2"); n=$((n + 0)); try=0
+  while [ "$try" -lt 2 ]; do
+    if is_sns; then dd if="$2" of="$SNS" bs="$n" count=1 2>"$W/dd.err"; rc=$?; else rc=2; fi
+    say "send $1 bytes=$n rc=$rc"
+    [ "$rc" -eq 0 ] && return 0
+    try=$((try + 1)); nap 1
+  done
+  return 1
+}
+send_normal() { # undo path: NORMAL twice so the pending request and the last-mode byte are both cleared
+  ok=0; k=0
+  while [ "$k" -lt 2 ]; do send "$1" "$W/f373.bin" && ok=1; k=$((k + 1)); nap 1; done
+  [ "$ok" = 1 ]
+}
+fail() { WHY="$*"; exit 1; }
+revert() { :; }
+finish() {
+  if [ "$DONE" = 1 ]; then return; fi
+  DONE=1
+  revert
+  if [ "$REV_OK" != 1 ]; then echo "REVERT-FAILED: the automatic undo did not complete"; fi
+  if [ "$RES" = PASS ] && [ "$REV_OK" != 1 ]; then RES=FAIL; WHY="revert-failed"; fi
+  case "$RES" in
+    PASS) echo "RESULT: PASS" ;;
+    PENDING) echo "RESULT: PENDING $WHY" ;;
+    *) echo "RESULT: FAIL $WHY"; band_abort "$WHY" ;;
+  esac
+}
+# The shutdown that the poweroff command starts sends this stage SIGTERM.  Once the poweroff was issued that is the
+# expected end, not a failure: ENTERED=1 is set only for the `poweroff-issued` step, and the final status says so.
+on_term() {
+  if [ "${ENTERED:-0}" = 1 ]; then RES=PENDING; WHY=poweroff-issued; exit 0; fi
+  WHY=signal; exit 1
+}
+arm() {
+  trap finish EXIT
+  trap on_term INT TERM
+  if [ "$DETACHED" = 1 ]; then trap '' HUP; else trap on_term HUP; fi
+}
+
+reset_normal() { # one guarded MCU reset (at most one per 120 s, caller holds the wake lock), then 373 until it answers
+  [ -w "$RESET" ] || { say "no-reset-node"; return 1; }
+  mkdir -p "$STATE" || return 1
+  now=$(date +%s); last=$(cat "$STATE/recover-reset-last" 2>/dev/null); last=${last:-0}
+  [ $((now - last)) -ge 120 ] || { say "reset-guard last=$last"; return 1; }
+  echo "$now" > "$STATE/recover-reset-last" || return 1
+  echo 1 > "$RESET" || { say "reset-write-failed"; return 1; }
+  say "gpio97-reset-issued"
+  nap 6
+  k=0
+  while [ "$k" -lt 6 ]; do
+    if send recover373 "$W/f373.bin"; then return 0; fi
+    k=$((k + 1)); nap 4
+  done
+  return 1
+}
+
+RTC_SET=0
+PREV_PA=
+PREV_ALARM=
+PREV_EN=0
+ARMED_AT=0
+chg_online() { for s in usb pc_port dc; do [ "$(rd "$SUP/$s/online")" = 1 ] && return 0; done; return 1; }
+wait_unplug() { # wait_unplug <max-seconds>: go on only once no charger has been online for 3 s in a row
+  i=0; gone=0
+  say "waiting-for-unplug max=${1}s: lift the watch off the cradle now"
+  while [ "$i" -lt "$1" ]; do
+    if chg_online; then gone=0; else gone=$((gone + 1)); fi
+    if [ "$gone" -ge 3 ]; then say "unplugged"; return 0; fi
+    nap 1; i=$((i + 1))
+  done
+  return 1
+}
+arm_rtc() { # arm_rtc <seconds>: PMIC RTC power-on alarm (the AP boots by itself), verified three ways; the old state is kept for the undo
+  rtc_ready || { say "rtc-not-ready:$RTC_WHY"; return 1; }
+  rtc_read || { say "rtc-read-failed:$(cat "$W/rtc.err" 2>/dev/null)"; return 1; }
+  PREV_PA=$(rd "$PONALARM")
+  PREV_ALARM=$(kv alarm "$RTC_OUT"); PREV_EN=$(kv enabled "$RTC_OUT")
+  RTC_SET=1
+  echo 1 > "$PONALARM" || return 1
+  RTC_OUT=$("$HELPER" arm "$1" 2>"$W/rtc.err") || { say "rtc-helper-arm-failed:$(cat "$W/rtc.err" 2>/dev/null)"; return 1; }
+  pa=$(rd "$PONALARM")
+  case "$pa" in Y|y|1) ;; *) say "poweron_alarm-not-set:$pa"; return 1 ;; esac
+  ARMED_AT=$(kv alarm "$RTC_OUT"); nowr=$(kv rtc_now "$RTC_OUT")
+  case "$ARMED_AT$nowr" in ''|*[!0-9]*) say "rtc-helper-output-unreadable:$RTC_OUT"; return 1 ;; esac
+  [ "$(kv enabled "$RTC_OUT")" = 1 ] && [ "$ARMED_AT" -gt "$nowr" ] || { say "rtc-alarm-not-armed:$RTC_OUT"; return 1; }
+  [ "$(proc_field alrm_time)" = "$(kv alrm_time "$RTC_OUT")" ] && [ "$(proc_field alrm_date)" = "$(kv alrm_date "$RTC_OUT")" ] \
+    && [ "$(proc_field alarm_IRQ)" = yes ] || { say "proc-rtc-disagrees:$(proc_field alrm_date) $(proc_field alrm_time) irq=$(proc_field alarm_IRQ)"; return 1; }
+  pmic_alarm_check "$ARMED_AT" || return 1
+  say "rtc-alarm-set rtc_now=$nowr alarm=$ARMED_AT in=${1}s poweron_alarm=$pa"
+  return 0
+}
+rtc_recheck() { # last look before the poweroff: still armed, still far enough away, still held by the PMIC
+  rtc_read || { say "rtc-recheck-unreadable"; return 1; }
+  [ "$(kv enabled "$RTC_OUT")" = 1 ] && [ "$(kv alarm "$RTC_OUT")" = "$ARMED_AT" ] || { say "rtc-alarm-lost:$RTC_OUT"; return 1; }
+  nw=$(kv rtc_now "$RTC_OUT")
+  case "$ARMED_AT$nw" in ''|*[!0-9]*) say "rtc-recheck-unreadable:$RTC_OUT"; return 1 ;; esac
+  left=$((ARMED_AT - nw))
+  [ "$left" -ge "$ARM_MIN_LEAD" ] || { say "rtc-alarm-too-close left=${left}s need=${ARM_MIN_LEAD}s"; return 1; }
+  pmic_alarm_check "$ARMED_AT" || return 1
+  say "rtc-armed left=${left}s"
+  return 0
+}
+final_state() { # the last PMIC alarm state the AP saw before the poweroff (P1 attempt 5: ALARM_RW read all-zero after the boot)
+  say "pre-poweroff poweron_alarm=$(rd "$PONALARM") ctrl1=$(preg 6146) alarm_rw=$(for a in 6140 6141 6142 6143 6144 6145; do preg $a; done | tr -d '\n')"
+}
+disarm_rtc() { # undo arm_rtc: alarm cleared (a previous future alarm is put back), poweron_alarm as it was
+  [ "$RTC_SET" = 1 ] || return 0
+  if ! "$HELPER" clear >/dev/null 2>"$W/rtc.err"; then REV_OK=0; say "rtc-clear-failed:$(cat "$W/rtc.err" 2>/dev/null)"; fi
+  if [ "$PREV_EN" = 1 ] && rtc_read; then
+    case "$PREV_ALARM" in
+      ''|*[!0-9]*) ;;
+      *) if [ "$PREV_ALARM" -gt "$(kv rtc_now "$RTC_OUT")" ]; then "$HELPER" set "$PREV_ALARM" >/dev/null 2>&1 || say "rtc-previous-alarm-not-restored"; fi ;;
+    esac
+  fi
+  case "$PREV_PA" in Y|y|1) echo 1 > "$PONALARM" || REV_OK=0 ;; *) echo 0 > "$PONALARM" || REV_OK=0 ;; esac
+  RTC_SET=0
+  say "rtc-alarm-disarmed"
+}
+
+DBUSSEND=dbus-send
+TIMEDSTATE=/var/lib/dsme/timed_state
+QUEUESTATE=/var/lib/dsme/alarm_queue_status
+FPROC=/proc
+FEED_E=0
+FEED_SENT=0
+FEED_PID=
+PA_SET=0
+feed_pid() { # dsme-server is the process that runs iphb and owns the timerfds; `dsme` (lower pid) is only its watchdog parent
+  p=$(grep -l -x 'dsme-server' "$FPROC"/[0-9]*/comm 2>/dev/null | head -n 1)
+  [ -n "$p" ] || p=$(grep -l -x 'dsme' "$FPROC"/[0-9]*/comm 2>/dev/null | head -n 1)
+  p=${p%/comm}; echo "${p##*/}"
+}
+feed_timerfds() { if [ -d "$FPROC/$1/fdinfo" ]; then grep -s -h '^clockid:' "$FPROC/$1/fdinfo"/* 2>/dev/null | grep -c -E '^clockid:[[:space:]]*(8|9)$'; else echo 0; fi; }
+ALARMGUARD=1
+ALARM_LEAD=120
+ALARM_MIN_BAND=240
+ALARM_NEXT=0
+ALARM_PAST=0
+ALARM_WHY=
+alarm_next() { # ALARM_NEXT = the earliest FUTURE trigger timed knows (epoch s, 0 = none), ALARM_PAST = triggers already due; rc 1 = timed unreadable
+  ALARM_NEXT=0; ALARM_PAST=0; ALARM_WHY=
+  anow=$(date +%s)
+  case "$anow" in ''|*[!0-9]*) ALARM_WHY="clock-unreadable"; return 1 ;; esac
+  aout=$("$DBUSSEND" --system --print-reply --dest=com.nokia.time /com/nokia/time com.nokia.time.get_alarm_triggers 2>"$W/alarm.err") ||
+    { ALARM_WHY="timed-unreadable:$(head -n 1 "$W/alarm.err" 2>/dev/null | tr -d '\n')"; return 1; }
+  ares=$(echo "$aout" | awk -v now="$anow" '$1 == "array" { arr = 1 } $1 == "uint32" { n++; if (n % 2 == 0) { t = $2 + 0; if (now < t) { if (best == 0 || t < best) best = t } else past++ } } END { if (!arr || n % 2) exit 3; print best + 0, past + 0 }') ||
+    { ALARM_WHY="reply-not-understood"; return 1; }
+  ALARM_NEXT=${ares% *}; ALARM_PAST=${ares#* }
+  case "$ALARM_NEXT$ALARM_PAST" in ''|*[!0-9]*) ALARM_WHY="reply-not-understood"; return 1 ;; esac
+  return 0
+}
+alarm_clamp() { # --dsme-feed on enter/enter-reset: WAKEAFTER is cut so the AP is up ALARM_LEAD s before the next user alarm; refuses when there is no room
+  [ "$ALARMGUARD" = 1 ] || return 0
+  alarm_next || { say "alarm-guard-unreadable:$ALARM_WHY (nothing was changed; --ignore-alarms enters BAND without this check)"; ALARM_WHY="alarm-check-failed:$ALARM_WHY"; return 1; }
+  [ "$ALARM_NEXT" -gt 0 ] || { say "alarm-none past_due=$ALARM_PAST wake_after=${WAKEAFTER}s"; return 0; }
+  anow=$(date +%s); ain=$((ALARM_NEXT - anow)); room=$((ain - ALARM_LEAD))
+  if [ "$room" -lt "$ALARM_MIN_BAND" ]; then
+    say "alarm-too-close alarm=$ALARM_NEXT in=${ain}s need=$((ALARM_MIN_BAND + ALARM_LEAD))s (the AP would have to boot ${ALARM_LEAD}s before it)"
+    ALARM_WHY="alarm-in-${ain}s"; return 1
+  fi
+  if [ "$room" -lt "$WAKEAFTER" ]; then say "alarm-clamped alarm=$ALARM_NEXT in=${ain}s wake_after $WAKEAFTER->${room}s"; WAKEAFTER=$room
+  else say "alarm-ok alarm=$ALARM_NEXT in=${ain}s wake_after=${WAKEAFTER}s"; fi
+  return 0
+}
+alarm_recheck() { # the same look again just before the poweroff (a new or moved alarm): lowers FEED_E, or fails when the alarm is now too close
+  [ "$ALARMGUARD" = 1 ] || return 0
+  # an unreadable timed now is not fatal: the first reading already cut E, and a new alarm needs a running user session (timed)
+  alarm_next || { say "alarm-recheck-unreadable:$ALARM_WHY (E kept as clamped by the first reading)"; return 0; }
+  [ "$ALARM_NEXT" -gt 0 ] || return 0
+  [ "$FEED_E" -gt $((ALARM_NEXT - ALARM_LEAD)) ] || return 0
+  anow=$(date +%s); newe=$((ALARM_NEXT - ALARM_LEAD))
+  [ $((newe - anow)) -ge "$ALARM_MIN_BAND" ] || { say "alarm-too-close-late alarm=$ALARM_NEXT in=$((ALARM_NEXT - anow))s"; ALARM_WHY="alarm-in-$((ALARM_NEXT - anow))s"; return 1; }
+  say "alarm-clamped-late alarm=$ALARM_NEXT E $FEED_E->$newe"
+  FEED_E=$newe
+  return 0
+}
+feed_prepare() { # the gates before the signal; poweron_alarm goes to Y first (qpnp_rtc_shutdown keeps ALARM_RW only then)
+  command -v "$DBUSSEND" >/dev/null 2>&1 || [ -x "$DBUSSEND" ] || { say "dbus-send-missing"; return 1; }
+  FEED_PID=$(feed_pid)
+  [ -n "$FEED_PID" ] || { say "dsme-not-running"; return 1; }
+  PREV_PA=$(rd "$PONALARM")
+  PA_SET=1
+  echo 1 > "$PONALARM" || return 1
+  pa=$(rd "$PONALARM")
+  case "$pa" in Y|y|1) ;; *) say "poweron_alarm-not-set:$pa"; return 1 ;; esac
+  say "dsmefeed-prior dsme_pid=$FEED_PID poweron_alarm_before=${PREV_PA:-unreadable} timed_state='$(rd "$TIMEDSTATE" | tr '\n' ' ')' alarm_queue='$(rd "$QUEUESTATE" | tr '\n' ' ')'"
+  return 0
+}
+feed_send() { # feed_send <seconds from now>: E is in the SYSTEM epoch (date +%s); dsme subtracts 60 s and programs the RTC domain itself
+  now=$(date +%s)
+  case "$now" in ''|*[!0-9]*) say "dsmefeed-clock-unreadable"; return 1 ;; esac
+  [ "$1" -ge "$ARM_MIN_LEAD" ] || { say "dsmefeed-too-close left=${1}s need=${ARM_MIN_LEAD}s"; return 1; }
+  FEED_E=$((now + $1))
+  [ "$FEED_E" -lt 2147483647 ] || { say "dsmefeed-epoch-above-int32:$FEED_E"; return 1; }
+  if "$DBUSSEND" --system --type=signal /com/nokia/time com.nokia.time.next_bootup_event int32:"$FEED_E" int32:"$FEED_E" 2>"$W/dbus.err"; then
+    FEED_SENT=1
+    say "dsmefeed-sent E=$FEED_E now=$now in=${1}s"
+    return 0
+  fi
+  say "dsmefeed-dbus-send-failed:$(cat "$W/dbus.err" 2>/dev/null)"
+  return 1
+}
+feed_resend() { # dsme keeps only the LAST event it was told and timed re-announces (0, 0) whenever it (re)starts, so the same E goes out again as late as possible
+  if "$DBUSSEND" --system --type=signal /com/nokia/time com.nokia.time.next_bootup_event int32:"$FEED_E" int32:"$FEED_E" 2>"$W/dbus.err"; then say "dsmefeed-resent E=$FEED_E left=${1}s"; return 0; fi
+  say "dsmefeed-resend-failed:$(cat "$W/dbus.err" 2>/dev/null)"
+  return 1
+}
+feed_observe() { # informational only: dsme logs the event below its log level and alarm_queue_status (alarmtracker, a different state) is no acceptance signal, so acceptance is proven by dsme's exit lines after the boot
+  nap 2
+  if rtc_read; then say "dsmefeed-observed rtc: $RTC_OUT"; else say "dsmefeed-observed rtc: unreadable"; fi
+  say "dsmefeed-observed dsme_pid=$(feed_pid) alarm_clock_timerfds=$(feed_timerfds "$FEED_PID")"
+}
+feed_check() { # last look before the poweroff: the same dsme, poweron_alarm still Y, and the event far enough away for dsme to program it at its exit
+  [ "$(feed_pid)" = "$FEED_PID" ] || { say "dsmefeed-dsme-changed:$FEED_PID->$(feed_pid)"; return 1; }
+  pa=$(rd "$PONALARM")
+  case "$pa" in Y|y|1) ;; *) say "poweron_alarm-lost:$pa"; return 1 ;; esac
+  alarm_recheck || return 1
+  nowe=$(date +%s)
+  rtc_read || { say "dsmefeed-rtc-unreadable:$(cat "$W/rtc.err" 2>/dev/null)"; return 1; }
+  nowr=$(kv rtc_now "$RTC_OUT")
+  case "$nowe" in ''|*[!0-9]*) say "dsmefeed-clock-unreadable"; return 1 ;; esac
+  case "$nowr" in ''|*[!0-9]*) say "dsmefeed-rtc-unreadable:$RTC_OUT"; return 1 ;; esac
+  left=$((FEED_E - nowe))
+  [ "$left" -ge "$ARM_MIN_LEAD" ] || { say "dsmefeed-too-close left=${left}s need=${ARM_MIN_LEAD}s"; return 1; }
+  off=$((nowe - nowr))
+  say "dsmefeed-expected alarm_rw=$((FEED_E - 60 - off)) E=$FEED_E offset=$off left=${left}s tol=5"
+  feed_resend "$left" || return 1
+  return 0
+}
+feed_rollback() { # only while the poweroff has not been issued: tell dsme there is no event again (it writes no file before it exits) and put poweron_alarm back
+  if [ "$FEED_SENT" = 1 ]; then
+    if "$DBUSSEND" --system --type=signal /com/nokia/time com.nokia.time.next_bootup_event int32:0 int32:0 2>"$W/dbus.err"; then say "dsmefeed-cleared"
+    else REV_OK=0; say "dsmefeed-clear-failed:$(cat "$W/dbus.err" 2>/dev/null)"; fi
+    FEED_SENT=0
+  fi
+  if [ "$PA_SET" = 1 ]; then
+    case "$PREV_PA" in Y|y|1) echo 1 > "$PONALARM" || REV_OK=0 ;; *) echo 0 > "$PONALARM" || REV_OK=0 ;; esac
+    PA_SET=0
+    say "poweron_alarm-restored:$(rd "$PONALARM")"
+  fi
+}
+BANDDIR=/run/bolide/band
+BAND_REQ=$BANDDIR/request
+BAND_ABORT=$BANDDIR/abort
+BAND_MIN=240
+BAND_MAX=25320
+BAND_TTL=60
+BAND_WHY=
+WAKE_EPOCH=0
+BAND_REASON=
+BAND_HR=
+BAND_HRM=
+umask 022
+band_num() { case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 10 ]; }
+band_wait() { # keep waiting until 60 s past the alarm (never less than 240 s) before rolling back
+  POWEROFF_WAIT=$((WAKEAFTER + 60)); [ "$POWEROFF_WAIT" -ge 240 ] || POWEROFF_WAIT=240
+}
+band_request() { # consume (single use) and validate the request; sets WAKE_EPOCH, BAND_REASON, WAKEAFTER, POWEROFF_WAIT, else BAND_WHY says why not
+  BAND_WHY=
+  { mkdir -p "$BANDDIR" && chmod 0755 "$BANDDIR"; } || { BAND_WHY=band-dir-failed; return 1; }
+  rm -f "$BAND_ABORT" "$BAND_ABORT.tmp"
+  { mkdir -p "$W" && chmod 0700 "$W"; } || { BAND_WHY=work-dir-failed; return 1; }
+  if [ ! -e "$BAND_REQ" ] && [ ! -L "$BAND_REQ" ]; then BAND_WHY=request-missing; return 1; fi
+  rq=$W/request.used
+  rm -rf "$rq"
+  mv "$BAND_REQ" "$rq" 2>/dev/null || { rm -rf "$BAND_REQ"; BAND_WHY=request-not-consumed; return 1; }
+  if [ -L "$rq" ] || [ ! -f "$rq" ]; then rm -rf "$rq"; BAND_WHY=request-malformed; return 1; fi
+  rsz=$(wc -c < "$rq" 2>/dev/null); rsz=$((rsz + 0))
+  if [ "$rsz" -gt 512 ]; then rm -f "$rq"; BAND_WHY=request-malformed; return 1; fi
+  riss=; rexp=; rwa=; rrsn=; rhr=; rseen=; rbad=0
+  while IFS= read -r rline || [ -n "$rline" ]; do
+    [ -n "$rline" ] || continue
+    case "$rline" in *=*) ;; *) rbad=1; continue ;; esac
+    rk=${rline%%=*}; rv=${rline#*=}
+    case " $rseen " in *" $rk "*) rbad=1 ;; esac
+    rseen="$rseen $rk"
+    case "$rk" in
+      issued_unix) riss=$rv ;;
+      expires_unix) rexp=$rv ;;
+      wake_epoch) rwa=$rv ;;
+      reason) rrsn=$rv ;;
+      hr) rhr=$rv ;;
+      *) rbad=1 ;;
+    esac
+  done < "$rq"
+  rm -f "$rq"
+  [ "$rbad" = 0 ] || { BAND_WHY=request-malformed; return 1; }
+  for rv in "$riss" "$rexp" "$rwa"; do band_num "$rv" || { BAND_WHY=request-malformed; return 1; }; done
+  case "$rrsn" in window|manual) ;; *) BAND_WHY=request-malformed; return 1 ;; esac
+  case "$rhr" in ''|0|1) ;; *) BAND_WHY=request-malformed; return 1 ;; esac
+  if [ "$rexp" -lt "$riss" ] || [ $((rexp - riss)) -gt "$BAND_TTL" ]; then BAND_WHY=request-malformed; return 1; fi
+  bnow=$(date +%s)
+  case "$bnow" in ''|*[!0-9]*) BAND_WHY=clock-invalid; return 1 ;; esac
+  [ "$bnow" -ge "$MIN_CLOCK" ] || { BAND_WHY=clock-invalid; return 1; }
+  [ "$riss" -le $((bnow + BAND_TTL)) ] || { BAND_WHY=request-future; return 1; }
+  [ "$bnow" -le "$rexp" ] || { BAND_WHY=request-expired; return 1; }
+  [ "$rwa" -ge $((bnow + BAND_MIN)) ] || { BAND_WHY=wake-too-near; return 1; }
+  [ "$rwa" -le $((bnow + BAND_MAX)) ] || { BAND_WHY=wake-too-far; return 1; }
+  WAKE_EPOCH=$rwa; BAND_REASON=$rrsn; BAND_HR=$rhr; WAKEAFTER=$((rwa - bnow)); band_wait
+  say "band-request reason=$BAND_REASON issued=$riss expires=$rexp wake_epoch=$WAKE_EPOCH now=$bnow wake_after=${WAKEAFTER}s"
+  return 0
+}
+band_rewake() { # E is absolute: derive the seconds again from the clock now (the vetoes before it took time); still >= the floor or no entry
+  bnow=$(date +%s)
+  case "$bnow" in ''|*[!0-9]*) BAND_WHY=clock-invalid; return 1 ;; esac
+  WAKEAFTER=$((WAKE_EPOCH - bnow))
+  [ "$WAKEAFTER" -ge "$BAND_MIN" ] || { BAND_WHY=wake-too-near; return 1; }
+  band_wait
+  say "band-rewake wake_epoch=$WAKE_EPOCH wake_after=${WAKEAFTER}s"
+  return 0
+}
+band_vi() { # varint as octal escapes (the exit hook's encoder)
+  v=$1; o=
+  while [ "$v" -ge 128 ]; do o="$o\\$(printf %03o $(( (v & 127) | 128 )))"; v=$(( v >> 7 )); done
+  printf '%s' "$o\\$(printf %03o "$v")"
+}
+band_frames() { # the three frames (372 battery, 373 NORMAL, 375 BAND) from the clock, the zone and the battery now
+  bep=$(date +%s); bz=$(date +%z); bcap=$(rd "$SUP/battery/capacity")
+  case "$bep" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$bep" -ge "$MIN_CLOCK" ] || return 1
+  case "$bcap" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$bcap" -le 100 ] || return 1
+  case "$bz" in [+-][0-9][0-9][0-9][0-9]) ;; *) return 1 ;; esac
+  bsg=${bz%"${bz#?}"}; br=${bz#?}; bhh=${br%??}; bmm=${br#??}
+  bhh=${bhh#0}; bmm=${bmm#0}; bhh=${bhh:-0}; bmm=${bmm:-0}
+  btz=$((bhh * 60 + bmm)); if [ "$bsg" = "-" ]; then btz=$((0 - btz)); fi
+  bsys="\\010$(band_vi "$bep")"
+  if [ "$btz" -ne 0 ]; then bzz=$(( (btz << 1) ^ (btz >> 31) )); bsys="$bsys\\030$(band_vi "$bzz")"; fi
+  bL=$(( ${#bsys} / 4 ))
+  binfo=; if [ "$bcap" -ne 0 ]; then binfo="\\020$(band_vi "$bcap")"; fi
+  bIL=$(( ${#binfo} / 4 ))
+  printf "\\164\\001\\$(printf %03o $((bIL + 4)))\\000\\010\\021\\172\\$(printf %03o $bIL)$binfo" > "$W/f372.bin" || return 1
+  printf "\\165\\001\\$(printf %03o $((bL + 2)))\\000\\022\\$(printf %03o $bL)$bsys" > "$W/f373.bin" || return 1
+  printf "\\167\\001\\$(printf %03o $((bL + 4)))\\000\\010\\001\\022\\$(printf %03o $bL)$bsys" > "$W/f375.bin" || return 1
+  [ "$(wc -c < "$W/f372.bin")" -eq $((bIL + 8)) ] && [ "$(wc -c < "$W/f373.bin")" -eq $((bL + 6)) ] && [ "$(wc -c < "$W/f375.bin")" -eq $((bL + 8)) ] || return 1
+  # the heart-rate switch (372 SET_SWITCH_CMD) is the MCU's one persisted switch: BAND follows it too
+  if [ -n "$BAND_HR" ]; then
+    printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010\\004\\052\\002\\010\\00$BAND_HR" > "$W/f372hr.bin" || return 1
+    [ "$(wc -c < "$W/f372hr.bin")" -eq 14 ] || return 1
+  fi
+  if [ "$BAND_HR" = 0 ]; then BAND_HRM=" hr0"; printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010\\004\\052\\002\\010\\001" > "$W/f372hr1.bin" || return 1; fi
+  say "band-frames epoch=$bep tz_min=$btz capacity=$bcap hr=${BAND_HR:-keep}"
+  return 0
+}
+band_hr_restore() { # BAND_HR=0 turned the persisted switch off: put it back so NORMAL keeps recording; best effort, never fails
+  [ "$BAND_HR" = 0 ] || return 0
+  send hr372-restore "$W/f372hr1.bin" || say "hr-restore-failed"
+  return 0
+}
+band_abort() { # finish() calls this on every FAILED run: ONE short, stable reason line for the caller; best effort, never fails
+  btok=
+  case "$1" in
+    request-*|wake-too-*|clock-invalid|band-dir-failed|work-dir-failed|signal|revert-failed|no-reset-node|no-wake-lock|marker-write-failed|poweroff-did-not-happen) btok=$1 ;;
+    preflight:*battery-below*) btok=battery-low ;;
+    preflight:*clock-unset*) btok=clock-invalid ;;
+    preflight:*no-snshub-data*) btok=mcu-link-unavailable ;;
+    exit-hook-*) btok=exit-hook-not-ready ;;
+    stale-marker-*) btok=stale-marker ;;
+    rtc-not-ready:*) btok=rtc-not-ready ;;
+    daemon-not-running) btok=mcu-daemon-down ;;
+    charger-attached|charger-reattached-before-poweroff) btok=charger-attached ;;
+    alarm-in-*) btok=alarm-too-close ;;
+    alarm-check-failed:*) btok=alarm-unreadable ;;
+    dsmefeed-prepare-failed|dsmefeed-send-failed) btok=feed-not-accepted ;;
+    dsmefeed-check-failed) case "$ALARM_WHY" in alarm-in-*) btok=alarm-too-close ;; *) btok=feed-not-accepted ;; esac ;;
+    frames-build-failed) btok=frames-failed ;;
+    send-372-failed|send-hr372-failed|send-375-failed) btok=mcu-send-failed ;;
+    write-disp_en-0-failed) btok=panel-off-failed ;;
+    poweroff-command-failed) btok=poweroff-failed ;;
+    *) btok=aborted ;;
+  esac
+  [ "$REV_OK" = 1 ] || btok=rollback-failed
+  { mkdir -p "$BANDDIR" && chmod 0755 "$BANDDIR" && printf '%s\n' "$btok" > "$BAND_ABORT.tmp" && mv "$BAND_ABORT.tmp" "$BAND_ABORT"; } 2>/dev/null
+  return 0
+}
+arm
+ARMED=0
+ENTERED=0
+revert() {
+  if [ "$ARMED" = 1 ] && [ "$ENTERED" != 1 ]; then
+    if send_normal rollback373 || reset_normal; then band_hr_restore; rm -f "$MARK"; say "rolled-back marker-removed"; else REV_OK=0; say "rollback-send-failed marker-kept"; fi
+    echo 1 > "$DISP" 2>/dev/null
+  fi
+  if [ "$ENTERED" != 1 ]; then feed_rollback; unlock; fi
+}
+band_request || fail "$BAND_WHY"
+say "variant=dsmefeed: dsme keeps running and is fed next_bootup_event; the stage arms no alarm itself"
+pre_check || fail "preflight:$bad"
+[ "$WAKEAFTER" -gt 0 ] || fail wake-after-required
+[ -x "$HOOK" ] || fail exit-hook-not-installed
+[ "$(sha256sum "$HOOK" | cut -d' ' -f1)" = "@HOOK_SHA@" ] || fail exit-hook-changed
+[ "$(systemctl is-enabled bolide-band-exit.service 2>/dev/null)" = enabled ] || fail exit-hook-not-enabled
+[ ! -e "$MARK" ] || fail stale-marker-run-rollback-first
+[ -w "$RESET" ] || fail no-reset-node
+if [ "$WAKEAFTER" -gt 0 ]; then rtc_ready || fail "rtc-not-ready:$RTC_WHY"; fi
+lock || fail no-wake-lock
+ensure_daemon 20 || fail daemon-not-running
+if chg_online; then fail charger-attached; fi
+band_rewake || fail "$BAND_WHY"
+alarm_clamp || fail "$ALARM_WHY"
+feed_prepare || fail dsmefeed-prepare-failed
+feed_send "$WAKEAFTER" || fail dsmefeed-send-failed
+feed_observe
+band_frames || fail frames-build-failed
+mkdir -p "$STATE" && echo "enter $(date +%s)$BAND_HRM" > "$MARK" && sync || fail marker-write-failed
+ARMED=1
+send battery372 "$W/f372.bin" || fail send-372-failed
+if [ -n "$BAND_HR" ]; then send hr372 "$W/f372hr.bin" || fail send-hr372-failed; fi
+send band375 "$W/f375.bin" || fail send-375-failed
+
+echo 0 > "$DISP" || fail write-disp_en-0-failed
+say "disp_en=0"
+if chg_online; then fail charger-reattached-before-poweroff; fi
+feed_check || fail dsmefeed-check-failed
+sync
+say "charge_counter_uah=$(rd "$SUP/bms/charge_counter") epoch=$(date +%s) rtc_epoch=$(rtc_now_s)"
+ENTERED=1
+say "wake-lock-held=$LOCKED"
+final_state
+say "poweroff-issued"
+systemctl poweroff || { ENTERED=0; fail poweroff-command-failed; }
+nap "$POWEROFF_WAIT"
+ENTERED=0
+fail poweroff-did-not-happen
