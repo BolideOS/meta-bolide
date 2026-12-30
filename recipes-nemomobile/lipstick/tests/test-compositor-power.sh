@@ -53,7 +53,8 @@ set -- \
     "$BASE_PATCH_DIR/0005-BluetoothAgent-Advertise-less-hardware-capabilities-.patch" \
     "$BASE_PATCH_DIR/0006-compositor-Register-DBus-object-before-acquiring-bus.patch" \
     "$RECIPE_DIR/lipstick/0007-homeapplication-signal-selfpipe.patch" \
-    "$RECIPE_DIR/lipstick/0008-bolide-compositor-power-control.patch"
+    "$RECIPE_DIR/lipstick/0008-bolide-compositor-power-control.patch" \
+    "$RECIPE_DIR/lipstick/0009-compositor-initialise-the-ambient-mode-flag.patch"
 
 for patch in "$@"; do
     if [ ! -f "$patch" ]; then
@@ -89,7 +90,7 @@ cp "$SOURCE/src/compositor/bolidecompositorpoweradaptor.cpp" "$BUILD/"
 
 binary="$BUILD/tst-bolide-compositor-power"
 echo "Lipstick source: $PINNED_COMMIT"
-echo "Applied patch stack: 0001 through 0008"
+echo "Applied patch stack: 0001 through 0009"
 for scenario in authorization mce mce-compat owner-loss live-owner-handoff trace-off trace-on; do
     echo "Testing $scenario"
     dbus-run-session -- "$binary" "$scenario"

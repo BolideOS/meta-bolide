@@ -1,0 +1,28 @@
+From 118fe43f534e32b0f6f6d583ff5208a26dc7fdc8 Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:39:40 -0800
+Subject: [PATCH] compositor: initialise the ambient mode flag
+
+ambientEnabled() is readable from QML before anything calls
+setAmbientEnabled(), and returned uninitialised memory. A non-zero value
+makes the shell treat every display-off as ambient and schedules a wakeup
+through timed for each one.
+
+Upstream-Status: Pending
+---
+ src/compositor/lipstickcompositor.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/compositor/lipstickcompositor.h b/src/compositor/lipstickcompositor.h
+index 37bf398..6ebd0fa 100644
+--- a/src/compositor/lipstickcompositor.h
++++ b/src/compositor/lipstickcompositor.h
+@@ -256,7 +256,7 @@ private:
+     QWaylandQtWindowManager *m_wm;
+ 
+     Maemo::Timed::Interface *m_timedDbus;
+-    bool m_ambientModeEnabled;
++    bool m_ambientModeEnabled = false;
+ };
+ 
+ #endif // LIPSTICKCOMPOSITOR_H

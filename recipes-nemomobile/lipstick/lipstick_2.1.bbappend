@@ -1,6 +1,7 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/lipstick:"
 SRC_URI:append = " file://0007-homeapplication-signal-selfpipe.patch"
 SRC_URI:append = " file://0008-bolide-compositor-power-control.patch"
+SRC_URI:append = " file://0009-compositor-initialise-the-ambient-mode-flag.patch"
 
 do_install:append() {
     rm -f \

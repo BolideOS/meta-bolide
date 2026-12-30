@@ -1,0 +1,29 @@
+From 1dac8050d83fbeedfb996f574f9e508220308bde Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:39:27 -0800
+Subject: [PATCH] Initialise the ambient mode flag
+
+Nothing sets m_ambientMode until lipstick asks for ambient mode, so a
+display that never enables it reads whatever the allocation contained. A
+non-zero value turns every display-off into HWC2_POWER_MODE_DOZE_SUSPEND.
+On beluga the panel driver sleeps for one second before it enters its idle
+mode, and the panel stays powered until something else blanks it.
+
+Upstream-Status: Pending
+---
+ hwcomposer/hwcomposer_backend.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/hwcomposer/hwcomposer_backend.h b/hwcomposer/hwcomposer_backend.h
+index 84b17ba..95ff17f 100644
+--- a/hwcomposer/hwcomposer_backend.h
++++ b/hwcomposer/hwcomposer_backend.h
+@@ -122,7 +122,7 @@ protected:
+     HwComposerBackend(hw_module_t *hwc_module, void *libmsf);
+     virtual ~HwComposerBackend();
+ 
+-    bool m_ambientMode;
++    bool m_ambientMode = false;
+     hw_module_t *hwc_module;
+     power_module_t *pwr_module;
+     void *libminisf;
