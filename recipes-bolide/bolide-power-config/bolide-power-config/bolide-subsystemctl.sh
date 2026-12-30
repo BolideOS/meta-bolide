@@ -108,7 +108,9 @@ log_event()
     local subsystem=$2
     local event=$3
     local reason=${4:-}
-    "$LOGGER_BIN" -t bolide-subsystem "$level subsystem=$subsystem event=$event reason=$reason"
+    # journald stores warning and above only.
+    "$LOGGER_BIN" -t bolide-subsystem -p "user.$level" \
+        "$level subsystem=$subsystem event=$event reason=$reason"
 }
 
 state_unchanged()

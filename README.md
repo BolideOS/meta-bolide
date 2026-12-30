@@ -400,12 +400,14 @@ always issues verified terminal stops for PulseAudio and its socket.
 Vibration does not need audio. NGFD (the `ngf-client` backend behind
 notifications, button feedback and the alarm haptics) drives the aw8624
 vibrator directly and owns `com.nokia.NonGraphicFeedback1.Backend` on the
-**system** bus, so `bolide-ngfd.service` is a system unit run as `ceres` and
-activated on demand through
+**system** bus, so `bolide-ngfd.service` is a system unit run as `ceres`
+(~6 MB idle). `libngf-qt` only looks up that bus name and never D-Bus-activates
+it, so the unit is started with every user session by a
+`user@1000.service.wants` link; without it an alarm after a fresh boot does not
+vibrate. The D-Bus activation file
 `/usr/share/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service`
-(cold start about +260 ms on the first call, ~6 MB idle). It is neither
-boot-enabled nor part of the audio bundle; the user `ngfd.service` stays
-disabled. The profile (`profileclient -p general`) must not be `silent`, which
+stays for direct callers. It is not part of the audio bundle; the user
+`ngfd.service` stays disabled. The profile (`profileclient -p general`) must not be `silent`, which
 turns vibration off.
 
 An audible alarm needs the audio bundle, so `bolide-alarm-tone.service` follows

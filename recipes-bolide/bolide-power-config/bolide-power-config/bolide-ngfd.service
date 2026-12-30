@@ -2,8 +2,9 @@
 Description=Bolide non-graphical feedback (haptics) daemon
 # ngfd drives the vibrator for alarms, notifications and UI presses. Its
 # haptic events need neither the ADSP nor PulseAudio, so it is not part of the
-# audio bundle and is started only when something first calls it over the
-# system bus (see system-services/com.nokia.NonGraphicFeedback1.Backend.service).
+# audio bundle. It starts with every user@1000 session (user@1000.service.wants):
+# libngf clients only look up the bus name and never D-Bus-activate it, so
+# without this an alarm after a fresh boot does not vibrate.
 # Its profile plugin reaches profiled over the ceres session bus, which
 # D-Bus-activates profiled on first use.
 # BindsTo (not Wants): stopping user@1000, as the data export/restore writer

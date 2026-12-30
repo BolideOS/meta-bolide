@@ -314,9 +314,10 @@ bolide_assert_service_policy() {
     do
         bolide_policy_require_dropin "$root${user_systemd}" "$dropin"
     done
-    # ngfd is a system-bus-activated system service, not a boot-enabled one, so
-    # haptics work without the audio bundle.
+    # ngfd is a system service started with the user session (libngf clients
+    # never D-Bus-activate it), so haptics work without the audio bundle.
     bolide_policy_require_file "$root${systemd}/bolide-ngfd.service"
+    bolide_policy_require_file "$root${systemd}/user@1000.service.wants/bolide-ngfd.service"
     bolide_policy_require_file \
         "$root${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service"
     bolide_policy_require_absent "$root${systemd}/multi-user.target.wants/bolide-ngfd.service"

@@ -19,6 +19,9 @@ NGFD_ACTIVATION="$BASE/bolide-power-config/com.nokia.NonGraphicFeedback1.Backend
 # ngfd drives the vibrator; it is activated on the system bus where it owns its
 # name and must not depend on PulseAudio or the audio hardware bundle.
 grep -Fxq 'BusName=com.nokia.NonGraphicFeedback1.Backend' "$NGFD_UNIT"
+# libngf never D-Bus-activates ngfd: without the session link, no vibration.
+grep -q 'user@1000.service.wants/bolide-ngfd.service' \
+    "$BASE/bolide-power-config_1.0.bb"
 grep -Fxq 'User=ceres' "$NGFD_UNIT"
 # Stopping user@1000 (data export quiesce) must stop ngfd, not restart the manager.
 grep -Fxq 'BindsTo=user@1000.service' "$NGFD_UNIT"

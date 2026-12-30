@@ -140,6 +140,10 @@ do_install() {
     # ngfd runs as a system service activated on the system bus: haptics must
     # work with the audio bundle (ADSP + PulseAudio) stopped.
     install -m 0644 ${UNPACKDIR}/bolide-ngfd.service ${D}${systemd_system_unitdir}/
+    # libngf clients never D-Bus-activate ngfd, so the session starts it.
+    install -d ${D}${systemd_system_unitdir}/user@1000.service.wants
+    ln -sf ../bolide-ngfd.service \
+        ${D}${systemd_system_unitdir}/user@1000.service.wants/bolide-ngfd.service
     install -d ${D}${datadir}/dbus-1/system-services
     install -m 0644 ${UNPACKDIR}/com.nokia.NonGraphicFeedback1.Backend.system-service \
         ${D}${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service
@@ -195,6 +199,7 @@ FILES:${PN} = " \
     ${systemd_system_unitdir}/bolide-subsystem@.service \
     ${systemd_system_unitdir}/suspend-helper.service \
     ${systemd_system_unitdir}/bolide-ngfd.service \
+    ${systemd_system_unitdir}/user@1000.service.wants/bolide-ngfd.service \
     ${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service \
     ${systemd_system_unitdir}/bolide-powerd.service.d/ \
     ${systemd_system_unitdir}/wlan-module-load.service.d/ \
