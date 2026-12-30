@@ -1421,7 +1421,9 @@ hardware_stop()
             fi
             ;;
         gnss)
-            android_stop "$BOLIDE_GNSS_HAL_SERVICE" || result=1
+            # The HAL puts the receiver to sleep ten seconds after the last
+            # session. Stopping it earlier leaves the receiver drawing 6 mA.
+            # Idle, the HAL never wakes the CPU, so it stays.
             ;;
         sensors)
             android_stop "$BOLIDE_SENSOR_HAL_SERVICE" || result=1
@@ -1848,6 +1850,7 @@ finish_unit_stop()
     reason=$(cat "$STATE_DIR/hardware-$subsystem.reason" 2>/dev/null ||
         printf unknown)
     if hardware_live "$subsystem" &&
+        [ "$subsystem" != gnss ] &&
         ! { [ "$subsystem" = modem ] && audio_parked; }; then
         fail_state "$subsystem" "hardware-faulted:live-after-stop"
         return 1
@@ -1979,6 +1982,11 @@ hardware_status()
             fi
             if [ "$subsystem" = modem ] && audio_parked; then
                 write_state hardware-modem inactive modem-parked-by-audio
+                return 0
+            fi
+            # A stopped receiver keeps its HAL running, see hardware_stop.
+            if [ "$subsystem" = gnss ] && [ "$state" = inactive ]; then
+                write_state hardware-gnss inactive stopped
                 return 0
             fi
             write_state "hardware-$subsystem" faulted "live-without-active-unit:$state"

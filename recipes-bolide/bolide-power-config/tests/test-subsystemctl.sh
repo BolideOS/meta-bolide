@@ -1392,8 +1392,13 @@ for subsystem in wifi audio modem bluetooth gnss touch sensors; do
 done
 ordered_stop_case bluetooth inactive stopped inactive 1 faulted \
     hardware-faulted:live-after-stop vendor.bluetooth-1-0
-ordered_stop_case gnss inactive stopped inactive 1 faulted \
-    hardware-faulted:live-after-stop gnss_service_becurx
+# The GNSS HAL still has to put the receiver to sleep, so it stays running.
+ordered_stop_case gnss inactive stopped inactive 0 inactive \
+    consumers-stopped-hardware-stopped gnss_service_becurx
+# So a running HAL without an active unit is a stopped receiver, not a fault.
+: > "$TMP/init.gnss_service_becurx.running"
+sh "$CONTROLLER" hardware-status gnss
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-gnss.state" inactive
 
 # A direct stop outside systemd has no ordered ExecStop, so it must run and
 # verify the hardware stop before returning.
