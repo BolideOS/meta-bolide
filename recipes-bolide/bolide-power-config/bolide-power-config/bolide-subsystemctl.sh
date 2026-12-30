@@ -64,7 +64,8 @@ SENSOR_DATA_DEVICE=${BOLIDE_SENSOR_DATA_DEVICE:-/dev/snshub_data}
 SENSOR_BATCH_DEVICE=${BOLIDE_SENSOR_BATCH_DEVICE:-/dev/sns_batch}
 SENSOR_CONTROL_DEVICE=${BOLIDE_SENSOR_CONTROL_DEVICE:-/dev/std_sns}
 BOLIDE_RMT_STORAGE_SERVICE=${BOLIDE_RMT_STORAGE_SERVICE:-rmt_storage}
-BOLIDE_GNSS_PROVIDER_REQUIRED=${BOLIDE_GNSS_PROVIDER_REQUIRED:-0}
+GNSS_DEVICE=${BOLIDE_GNSS_DEVICE:-/dev/gps_data}
+GNSS_CLIENT=${BOLIDE_GNSS_CLIENT:-/usr/bin/bolide-gnss}
 ANDROID_RESULT_DIR=${BOLIDE_ANDROID_RESULT_DIR:-$ANDROID_RESULT_DIR}
 USER_RUNTIME_DIR=${BOLIDE_USER_RUNTIME_DIR:-$USER_RUNTIME_DIR}
 USER_SERVICE_ENV=${BOLIDE_USER_SERVICE_ENV:-$USER_SERVICE_ENV}
@@ -1326,6 +1327,14 @@ hardware_start()
             active_reason=android-rmt-storage-running
             ;;
         gnss)
+            # Android's ueventd rule for this node: owner gps, group system.
+            # Without it the HAL runs but cannot reach the receiver.
+            if [ -e "$GNSS_DEVICE" ] &&
+                ! { chown 1021:1000 "$GNSS_DEVICE" &&
+                    chmod 0664 "$GNSS_DEVICE"; }; then
+                fail_state "$state_name" gnss-device-permissions-failed
+                return 1
+            fi
             if ! android_start "$BOLIDE_GNSS_HAL_SERVICE"; then
                 fail_state "$state_name" gnss-hal-start-failed
                 return 1
@@ -1515,32 +1524,11 @@ stop_audio()
 
 start_gnss()
 {
-    local provider=/usr/lib/systemd/user/geoclue-providers-hybris.service
-    if [ -f "$provider" ]; then
-        if ! user_start geoclue-providers-hybris.service; then
-            if [ "$BOLIDE_GNSS_PROVIDER_REQUIRED" -eq 1 ]; then
-                return 1
-            fi
-            write_state gnss degraded gnss-provider-start-failed
-            return 0
-        fi
-        write_state gnss active gnss-hal-and-provider-ready
-        return 0
-    fi
-
-    if [ "$BOLIDE_GNSS_PROVIDER_REQUIRED" -eq 1 ]; then
-        return 1
-    fi
-    write_state gnss degraded gnss-provider-not-installed
-}
-
-stop_gnss()
-{
-    local provider=/usr/lib/systemd/user/geoclue-providers-hybris.service
-    if [ -f "$provider" ]; then
-        user_stop geoclue-providers-hybris.service
+    # bolide-powerd runs the client itself while it wants positions.
+    if [ -x "$GNSS_CLIENT" ] && [ -e "$GNSS_DEVICE" ]; then
+        write_state gnss active gnss-hal-ready
     else
-        return 0
+        write_state gnss degraded gnss-provider-not-installed
     fi
 }
 
@@ -1679,7 +1667,7 @@ stop_subsystem()
         bluetooth) stop_bluetooth || result=1 ;;
         audio) stop_audio || result=1 ;;
         modem) ;;
-        gnss) stop_gnss || result=1 ;;
+        gnss) ;;
         sensors) stop_sensors || result=1 ;;
         touch) ;;
         *)

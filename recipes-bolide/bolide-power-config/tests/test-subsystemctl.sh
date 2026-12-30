@@ -74,6 +74,8 @@ export BOLIDE_ANDROID_ONESHOT_WAIT_SECONDS=1
 export BOLIDE_SENSOR_DATA_DEVICE="$TMP/dev/snshub_data"
 export BOLIDE_SENSOR_BATCH_DEVICE="$TMP/dev/sns_batch"
 export BOLIDE_SENSOR_CONTROL_DEVICE="$TMP/dev/std_sns"
+export BOLIDE_GNSS_DEVICE="$TMP/dev/gps_data"
+export BOLIDE_GNSS_CLIENT="$TMP/bolide-gnss"
 
 mkdir -p \
     "$BOLIDE_SUBSYSTEM_STATE_DIR" \
@@ -1403,6 +1405,20 @@ grep -Fxq 'system:stop:bolide-hardware@gnss.service' "$TMP/systemctl.log"
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.state" inactive
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.reason" \
     consumers-stopped-hardware-stopped
+
+# bolide-powerd gives up on a GPS workout only when told that the client or
+# the receiver is missing, so that reason is part of the contract.
+sh "$CONTROLLER" start gnss
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.state" degraded
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.reason" \
+    gnss-provider-not-installed
+: > "$BOLIDE_GNSS_DEVICE"
+: > "$BOLIDE_GNSS_CLIENT"
+chmod +x "$BOLIDE_GNSS_CLIENT"
+sh "$CONTROLLER" start gnss
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.state" active
+assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/gnss.reason" gnss-hal-ready
+rm -f "$BOLIDE_GNSS_DEVICE" "$BOLIDE_GNSS_CLIENT"
 
 # Re-asserting an unchanged state must not rewrite the state files or log a
 # transition: status polls repeat the same state and each rewrite forks mv

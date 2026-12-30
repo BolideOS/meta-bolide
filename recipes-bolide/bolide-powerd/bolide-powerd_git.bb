@@ -12,7 +12,8 @@ S = "${WORKDIR}/git"
 
 inherit cmake_qt5 pkgconfig bolide-systemd-safe
 
-DEPENDS += "qtbase qtdeclarative qttools-native qtconnectivity sqlite3"
+DEPENDS += "qtbase qtdeclarative qttools-native qtconnectivity sqlite3 \
+    glib-2.0 libgbinder libglibutil"
 RDEPENDS:${PN} += "connman bluez5 systemd"
 
 SYSTEMD_SERVICE:${PN} = "bolide-powerd.service"
