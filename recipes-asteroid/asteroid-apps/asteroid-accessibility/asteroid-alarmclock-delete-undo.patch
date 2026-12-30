@@ -1,0 +1,64 @@
+From 3111e03c293d5acf932810b8ba5a856f30f2a459 Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:12:24 -0800
+Subject: [PATCH] Let an alarm deletion be cancelled
+
+The trash button deleted immediately; one stray tap on the watch lost the
+alarm. Show the toolkit's three second countdown first.
+
+Upstream-Status: Inappropriate [BolideOS-specific]
+---
+ alarmclock/AlarmListItem.qml |  3 ++-
+ alarmclock/main.qml          | 13 +++++++++++++
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/alarmclock/AlarmListItem.qml b/alarmclock/AlarmListItem.qml
+index fb796c0..196493d 100644
+--- a/alarmclock/AlarmListItem.qml
++++ b/alarmclock/AlarmListItem.qml
+@@ -28,6 +28,7 @@ Item {
+ 
+     signal timeEditClicked (var alarm)
+     signal daysEditClicked (var alarm)
++    signal deleteClicked (var alarm)
+ 
+     width: app.width
+     height: app.height
+@@ -168,7 +169,7 @@ Item {
+                 horizontalCenter: parent.horizontalCenter
+                 bottomMargin: Dims.iconButtonMargin
+             }
+-            onClicked: alarm.deleteAlarm()
++            onClicked: deleteClicked(alarm)
+         }
+     }
+ 
+diff --git a/alarmclock/main.qml b/alarmclock/main.qml
+index fd112b4..d3846d4 100644
+--- a/alarmclock/main.qml
++++ b/alarmclock/main.qml
+@@ -95,8 +95,21 @@ Application {
+                     }
+                     onTimeEditClicked: layerStack.push(timePickerLayer, {"alarmObject": alarm})
+                     onDaysEditClicked: layerStack.push(daysSelectorLayer, {"alarmObject": alarm})
++                    onDeleteClicked: {
++                        deleteRemorse.target = alarm
++                        deleteRemorse.start()
++                    }
+                 }
+             }
++
++            RemorseTimer {
++                id: deleteRemorse
++                // Held separately so a re-sorted list cannot redirect the delete.
++                property QtObject target
++                action: qsTr("Deleting alarm")
++                cancelText: qsTr("Tap to cancel")
++                onTriggered: if (target) target.deleteAlarm()
++            }
+         }
+     }
+ }
+-- 
+2.56.1
+

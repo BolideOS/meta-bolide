@@ -1,0 +1,45 @@
+From 68eb0e5d477ccb02024858c61d3839a32d508452 Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:08:41 -0800
+Subject: [PATCH] Show the OS wallpaper behind the alarm app
+
+Replace the triangle mesh with the shared org.bolide.ui WallpaperBackdrop,
+as the ringing alarm does. The mesh animates forever while visible, even
+when covered, so hide it too.
+
+Upstream-Status: Inappropriate [BolideOS-specific shared backdrop]
+---
+ alarmclock/main.qml | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/alarmclock/main.qml b/alarmclock/main.qml
+index 4558cdc..fd112b4 100644
+--- a/alarmclock/main.qml
++++ b/alarmclock/main.qml
+@@ -21,12 +21,21 @@ import QtQml 2.2
+ import QtQuick 2.8
+ import Nemo.Alarms 1.0
+ import org.asteroid.controls 1.0
++import org.bolide.ui 1.0
+ 
+ Application {
+     id: app
+ 
+-    centerColor: "#CC9800"
+-    outerColor: "#0C0500"
++    // The toolkit's triangle mesh animates forever, even when covered.
++    Component.onCompleted: {
++        for (var i = 0; i < children.length; i++)
++            if (children[i].centerColor !== undefined)
++                children[i].visible = false
++    }
++
++    WallpaperBackdrop {
++        anchors.fill: parent
++    }
+ 
+     Component  { id: timePickerLayer;  TimePickerDialog { } }
+     Component  { id: daysSelectorLayer;  DaysSelectorDialog { } }
+-- 
+2.56.1
+

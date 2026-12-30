@@ -1,0 +1,276 @@
+From ed18633d2f24a0f2137164745ab5a6842e33345f Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:01:39 -0800
+Subject: [PATCH] Fix alarm editing, 12-hour display and list refresh; open the
+ time picker faster
+
+Editing an alarm deleted and recreated it, dropping its auto-snooze count;
+edit it in place, which makes timed replace the event.
+12-hour mode showed 00 for noon and midnight and ignored the setting for
+the time size. Swiping back from the repetition page also discarded the
+time picker. The on/off switch went stale after a one-shot alarm fired,
+and the list could show a duplicate after alarms re-sorted.
+The time wheels created every hour and minute row when opened; they now
+create the few that are visible.
+
+Upstream-Status: Inappropriate [BolideOS-specific]
+---
+ alarmclock/AlarmListItem.qml      | 12 ++++--
+ alarmclock/DaysSelectorDialog.qml | 17 ++++----
+ alarmclock/TimePickerDialog.qml   | 65 +++++++++++++++----------------
+ alarmclock/main.qml               | 16 ++++++--
+ 4 files changed, 60 insertions(+), 50 deletions(-)
+
+diff --git a/alarmclock/AlarmListItem.qml b/alarmclock/AlarmListItem.qml
+index f506cd9..fb796c0 100644
+--- a/alarmclock/AlarmListItem.qml
++++ b/alarmclock/AlarmListItem.qml
+@@ -32,6 +32,12 @@ Item {
+     width: app.width
+     height: app.height
+ 
++    onAlarmChanged: enableSwitch.checked = !!alarm && alarm.enabled
++
++    // A one-shot alarm turns itself off after firing while the app is cached.
++    property bool alarmEnabled: !!alarm && alarm.enabled
++    onAlarmEnabledChanged: enableSwitch.checked = alarmEnabled
++
+     function twoDigits(x) {
+         if (x<10) return "0"+x;
+         else      return x;
+@@ -103,13 +109,13 @@ Item {
+                     var amPm = "<font size=\"0.5\">AM</font>";
+                     if(alarm.hour >= 12)
+                         amPm = "<font size=\"0.5\">PM</font>";
+-                    return twoDigits(alarm.hour%12) + ":" + twoDigits(alarm.minute) + amPm
++                    return twoDigits((alarm.hour+11)%12 + 1) + ":" + twoDigits(alarm.minute) + amPm
+                 } else
+                     return twoDigits(alarm.hour) + ":" + twoDigits(alarm.minute)
+             }
+             textFormat: Text.RichText
+             opacity: enableSwitch.checked ? 1.0 : 0.7
+-            font.pixelSize: UiScale.textPx(use12H ? Dims.l(13) : Dims.l(15))
++            font.pixelSize: UiScale.textPx(use12H.value ? Dims.l(13) : Dims.l(15))
+             font.weight: Font.Medium
+             anchors.top: enableSwitch.top
+             anchors.left: parent.left
+@@ -144,7 +150,7 @@ Item {
+             id: enableSwitch
+             Component.onCompleted: checked = !isLastPage && alarm.enabled
+             onCheckedChanged: {
+-                if(alarm.enabled != checked) {
++                if(alarm && alarm.enabled != checked) {
+                     alarm.enabled = enableSwitch.checked
+                     alarm.save()
+                 }
+diff --git a/alarmclock/DaysSelectorDialog.qml b/alarmclock/DaysSelectorDialog.qml
+index 1151c33..0310327 100644
+--- a/alarmclock/DaysSelectorDialog.qml
++++ b/alarmclock/DaysSelectorDialog.qml
+@@ -18,7 +18,6 @@
+  */
+ 
+ import QtQuick 2.9
+-import Nemo.Time 1.0
+ import org.asteroid.controls 1.0
+ 
+ Item {
+@@ -29,6 +28,7 @@ Item {
+     property int newAlarmMinute: 0
+     property var pop
+     property var popTimePicker
++    property bool saved: false
+ 
+     PageHeader {
+         //% "Repetition"
+@@ -77,28 +77,27 @@ Item {
+             if(buttonDaySat.checked) daysString = daysString + "s"
+             if(buttonDaySun.checked) daysString = daysString + "S"
+ 
+-            var alarm = alarmModel.createAlarm();
+-            if(!isNewAlarm) {
+-                alarm.hour = alarmObject.hour;
+-                alarm.minute = alarmObject.minute;
+-                alarmObject.deleteAlarm();
+-            } else {
++            var alarm = alarmObject;
++            if(isNewAlarm) {
++                alarm = alarmModel.createAlarm();
+                 alarm.hour = newAlarmHour;
+                 alarm.minute = newAlarmMinute;
++                alarm.title = "";
+             }
+ 
+-            alarm.title = "";
+             alarm.daysOfWeek = daysString;
+             alarm.maximalTimeoutSnoozeCount = 2; //autosnooze twice, cancel after third ring
+             alarm.enabled = true;
+ 
+             alarm.save()
+ 
++            saved = true;
+             root.pop();
+         }
+     }
+ 
+-    Component.onDestruction: if(isNewAlarm) root.popTimePicker()
++    // Swiping back without saving returns to the time picker.
++    Component.onDestruction: if(isNewAlarm && saved) root.popTimePicker()
+ 
+     Component.onCompleted: {
+         if (!isNewAlarm) {
+diff --git a/alarmclock/TimePickerDialog.qml b/alarmclock/TimePickerDialog.qml
+index ec625fc..f3f7ae4 100644
+--- a/alarmclock/TimePickerDialog.qml
++++ b/alarmclock/TimePickerDialog.qml
+@@ -18,7 +18,6 @@
+  */
+ 
+ import QtQuick 2.9
+-import Nemo.Time 1.0
+ import Nemo.Configuration 1.0
+ import org.asteroid.controls 1.0
+ import org.asteroid.utils 1.0
+@@ -28,6 +27,8 @@ Item {
+     property var alarmObject
+     property bool isNewAlarm: typeof alarmObject === 'undefined'
+     property var pop
++    // Rows each wheel instantiates; the whole 24/60 model made opening slow.
++    property int spinnerRows: 7
+ 
+     function zeroPadding(x) {
+         if (x<10) return "0"+x;
+@@ -65,6 +66,11 @@ Item {
+             width: parent.spinnerWidth
+             model: use12H.value ? 12 : 24
+             showSeparator: true
++            pathItemCount: root.spinnerRows
++            path: Path {
++                startX: hourLV.width/2; startY: hourLV.height/2 - root.spinnerRows*Dims.h(6)
++                PathLine { x: hourLV.width/2; y: hourLV.height/2 + root.spinnerRows*Dims.h(6) }
++            }
+             delegate: SpinnerDelegate { text: (index == 0 && use12H.value) ? "12" : ("0" + index).slice(-2) }
+         }
+ 
+@@ -74,10 +80,16 @@ Item {
+             width: parent.spinnerWidth
+             model: 60
+             showSeparator: use12H.value
++            pathItemCount: root.spinnerRows
++            path: Path {
++                startX: minuteLV.width/2; startY: minuteLV.height/2 - root.spinnerRows*Dims.h(6)
++                PathLine { x: minuteLV.width/2; y: minuteLV.height/2 + root.spinnerRows*Dims.h(6) }
++            }
+         }
+ 
+         Spinner {
+             id: amPmLV
++            visible: use12H.value
+             height: parent.height
+             width: parent.spinnerWidth
+             model: 2
+@@ -94,48 +106,33 @@ Item {
+         }
+ 
+         onClicked: {
++            var hour = hourLV.currentIndex;
++            if(use12H.value)
++                hour += amPmLV.currentIndex*12;
++
+             if(!isNewAlarm) {
+-                var alarm = alarmModel.createAlarm();
+-                var hour = hourLV.currentIndex;
+-                if(use12H.value)
+-                    hour += amPmLV.currentIndex*12;
+-                alarm.hour = hour;
+-                alarm.minute = minuteLV.currentIndex;
+-                alarm.title = "";
+-                alarm.daysOfWeek = alarmObject.daysOfWeek;
+-                alarm.enabled = true;
+-
+-                alarmObject.deleteAlarm();
+-
+-                alarm.save()
++                // save() replaces the existing event, so edit it in place.
++                alarmObject.hour = hour;
++                alarmObject.minute = minuteLV.currentIndex;
++                alarmObject.maximalTimeoutSnoozeCount = 2;
++                alarmObject.enabled = true;
++                alarmObject.save()
+ 
+                 root.pop();
+             } else {
+-                layerStack.push(daysSelectorLayer, {"newAlarmHour": hourLV.currentIndex+12*amPmLV.currentIndex, "newAlarmMinute": minuteLV.currentIndex, "popTimePicker": root.pop})
++                layerStack.push(daysSelectorLayer, {"newAlarmHour": hour, "newAlarmMinute": minuteLV.currentIndex, "popTimePicker": root.pop})
+             }
+         }
+     }
+ 
+-    WallClock { id: wallClock }
+-
+     Component.onCompleted: {
+-        if (isNewAlarm) {
+-            var hour = wallClock.time.getHours();
+-            if(use12H.value) {
+-                amPmLV.currentIndex = hour / 12;
+-                hour = hour % 12;
+-            }
+-            hourLV.currentIndex = hour;
+-            minuteLV.currentIndex = wallClock.time.getMinutes();
+-        }
+-        else {
+-            var hour = alarmObject.hour;
+-            if(use12H.value) {
+-                amPmLV.currentIndex = hour / 12;
+-                hour = hour % 12;
+-            }
+-            hourLV.currentIndex   = hour;
+-            minuteLV.currentIndex = alarmObject.minute;
++        var now = new Date();
++        var hour = isNewAlarm ? now.getHours() : alarmObject.hour;
++        if(use12H.value) {
++            amPmLV.currentIndex = hour >= 12 ? 1 : 0;
++            hour = hour % 12;
+         }
++        hourLV.currentIndex = hour;
++        minuteLV.currentIndex = isNewAlarm ? now.getMinutes() : alarmObject.minute;
+     }
+ }
+diff --git a/alarmclock/main.qml b/alarmclock/main.qml
+index 8d698cc..4558cdc 100644
+--- a/alarmclock/main.qml
++++ b/alarmclock/main.qml
+@@ -41,6 +41,16 @@ Application {
+         id: alarmModelAccessor
+         model: alarmModel
+         delegate: QtObject { property QtObject alarmObject: alarm }
++        onObjectAdded: app.revision++
++        onObjectRemoved: app.revision++
++    }
++
++    // objectAt() has no change signal, so delegates re-read it when this changes.
++    property int revision: 0
++    function bumpRevision() { revision++ }
++    Connections {
++        target: alarmModel
++        function onRowsMoved() { Qt.callLater(app.bumpRevision) }
+     }
+ 
+     Component {
+@@ -70,11 +80,9 @@ Application {
+ 
+                 delegate: AlarmListItem {
+                     alarm: {
++                        app.revision
+                         var modelObject = alarmModelAccessor.objectAt(index)
+-                        if(modelObject !== null)
+-                            modelObject.alarmObject
+-                        else
+-                            return null
++                        return modelObject ? modelObject.alarmObject : null
+                     }
+                     onTimeEditClicked: layerStack.push(timePickerLayer, {"alarmObject": alarm})
+                     onDaysEditClicked: layerStack.push(daysSelectorLayer, {"alarmObject": alarm})
+-- 
+2.56.1
+

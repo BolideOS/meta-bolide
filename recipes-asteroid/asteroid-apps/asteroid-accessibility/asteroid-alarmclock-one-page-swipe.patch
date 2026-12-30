@@ -1,0 +1,28 @@
+From 1695677dd1781814e0a134b26e5f15bbd7e92d9d Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:19:43 -0800
+Subject: [PATCH] Move one alarm per swipe
+
+A short flick on the watch could skip past an alarm to the add page.
+
+Upstream-Status: Pending
+---
+ alarmclock/main.qml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/alarmclock/main.qml b/alarmclock/main.qml
+index d3846d4..f51c6f4 100644
+--- a/alarmclock/main.qml
++++ b/alarmclock/main.qml
+@@ -82,7 +82,7 @@ Application {
+ 
+                 highlight: Item { width: app.width }
+                 clip: true
+-                snapMode: ListView.SnapToItem
++                snapMode: ListView.SnapOneItem
+                 orientation: Qt.Horizontal
+ 
+                 property int currentIndex: Math.round(contentX/(app.width))
+-- 
+2.56.1
+

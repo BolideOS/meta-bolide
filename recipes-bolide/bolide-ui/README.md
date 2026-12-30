@@ -18,14 +18,19 @@ source trees.
 behind an app, darkened by the same 0.65 black scrim as the settings menu. It
 decodes the image at 48 px wide, asynchronously, and lets bilinear upscaling
 soften it, so there is no blur shader, no offscreen pass and no extra render
-cost. The alarm presenter uses it instead of the grey flat-mesh triangles.
+cost. The alarm app and presenter use it instead of the flat-mesh triangles.
 
 When live-pushing a rebuilt `.so` or QML file to a watch (without reflashing),
-delete that app's compiled-QML cache, for example
-`/home/ceres/.cache/asteroid-alarmpresenter.so/qmlcache/*.qmlc`. Image files
-carry a fixed 2011 timestamp, so Qt trusts the older cache and keeps showing the
-previous UI. The data-safe archive excludes `~/.cache`, so it is not carried
-across a reflash.
+delete the compiled-QML caches. Image files carry a fixed timestamp, so Qt trusts
+the older cache and keeps showing the previous UI. The data-safe archive excludes
+`~/.cache`, so it is not carried across a reflash.
+
+- Apps started from the launcher run inside the booster:
+  `/home/ceres/.cache/mdeclarativecache_pre_initialized_qapplication/qmlcache`
+- Also the app's own directory, for example
+  `/home/ceres/.cache/asteroid-alarmclock/asteroid-alarmclock/qmlcache`
+- The alarm presenter:
+  `/home/ceres/.cache/asteroid-alarmpresenter.so/qmlcache`
 
 Run the module contract and the exact-revision source audits from this recipe:
 
