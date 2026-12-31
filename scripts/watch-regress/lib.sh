@@ -45,8 +45,22 @@ shot() {
     sleep 0.5
 }
 
-# The shell's own log since mark().
-log() { if [ -s /tmp/shell.err ]; then cat /tmp/shell.err; else journalctl -b -q -o cat _COMM=bolide-shell; fi; }
+# The shell logs to a file only while the suite runs: the journal keeps
+# warnings and errors only. logstart restarts the shell when that is needed.
+LOGDIR=/run/user/1000/systemd/user/bolide-shell.service.d
+logstart() {
+    user "systemctl --user show -p StandardError bolide-shell" | grep -q "file:/tmp/shell.err" && { clearlog; return; }
+    mkdir -p $LOGDIR
+    printf '[Service]\nStandardOutput=file:/tmp/shell.err\nStandardError=file:/tmp/shell.err\n' >$LOGDIR/regress-log.conf
+    chmod 644 $LOGDIR/regress-log.conf
+    user "systemctl --user daemon-reload"; restart_shell
+}
+logstop() {
+    [ -e $LOGDIR/regress-log.conf ] || return
+    rm -rf $LOGDIR; user "systemctl --user daemon-reload"
+    [ "$1" = norestart ] || { user "systemctl --user restart bolide-shell"; rm -f /tmp/shell.err; }
+}
+log() { cat /tmp/shell.err; }
 # Only its owner may empty a file in /tmp.
 clearlog() { [ ! -e /tmp/shell.err ] || user ": >/tmp/shell.err"; }
 mark() { LOGMARK=$(log | wc -c); }
@@ -71,18 +85,21 @@ waitidle() {
     done
 }
 # guard: stop this script and put everything back as soon as somebody touches
-# the panel or presses the button. Calls restore().
+# the panel or presses the button, or when the link to the host is lost. Calls
+# finish(), which removes SAVED.
 guard() {
     waitidle "$1"
-    ( set -- $(real); t=$1; k=$2
+    ( trap '' HUP PIPE
+      set -- $(real); t=$1; k=$2
       while kill -0 $$ 2>/dev/null; do
         sleep 0.5; set -- $(real)
         if [ $2 -ne $k ] || [ $(($1 - t)) -gt 25 ]; then
             kill -9 $$
             echo "ABORTED: the watch is in use"
-            restore
+            finish norestart
             exit
         fi
         t=$1
-      done ) &
+      done
+      [ ! -e $SAVED ] || finish >/dev/null 2>&1 ) &
 }

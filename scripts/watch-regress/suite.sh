@@ -53,6 +53,7 @@ restore() {
     old=$(field yoga < $SAVED/workouts); [ -n "$old" ] && pcall SetWorkoutProfile ss yoga "$old" >/dev/null
     for id in $(pjson GetProfiles | grep -o '"id":"[^"]*regress[^"]*"' | cut -d'"' -f4); do pcall DeleteProfile s "$id" >/dev/null; done
 }
+finish() { restore; logstop $1; rm -rf $SAVED; }
 wactive() { pjson GetWorkoutState | grep -q '^{"active":true'; }
 wbusy() { pjson GetWorkoutState | grep -qE '^\{"active":true|"status":"(starting|resuming|stopping)"'; }
 bandjson() {
@@ -302,12 +303,14 @@ t_workout() {
     done
 }
 
-cd $D; rm -rf $SAVED
+cd $D
+# What a run that was cut off left behind.
+[ ! -s $SAVED/keys ] || { waitidle "${IDLE:-30}"; echo "INFO putting back the settings of an earlier run"; finish; }
 guard "${IDLE:-30}"
-save; clearlog
+save; logstart
 [ $# -gt 0 ] || set -- services screen brightness settings launchers quickpanel swipepages apps stayon services
 for t in "$@"; do echo "== $t"; t_$t; done
 same "brightness unchanged" "$(cat $SAVED/level)" "$(level)"
-restore; soff
+finish; soff
 echo "== $fails failed"
 [ $fails -eq 0 ]
