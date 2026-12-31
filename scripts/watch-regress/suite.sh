@@ -43,10 +43,28 @@ changed() {
     rm -rf $D/now; snapshot $D/now
     for f in $(ls $D/now); do [ $f = keys ] || cmp -s $SAVED/$f $D/now/$f || echo $f; done
     diff $SAVED/keys $D/now/keys | sed -n 's/^[>+]\([^|]*\)|.*/\1/p'
+    [ ! -e $SAVED/volume ] || echo volume
 }
 mce() { m=$1; shift; dbus-send --system --print-reply=literal --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.$m string:/system/osso/dsm/display/display_brightness "$@"; }
 # level [PERCENT]: reads or sets the screen brightness.
 level() { if [ -n "$1" ]; then mce set_config variant:int32:$1 | awk '{print $NF}'; else mce get_config | awk '{print $NF}'; fi; }
+# volume PERCENT: sets the level in PulseAudio, which the shell then shows
+# and stores. Fails when PulseAudio did not take it.
+volume() {
+    pcall AcquireDetachedAudioLease si watch-regress 20000 >/dev/null; n=0
+    while [ $n -lt 20 ]; do
+        n=$((n + 1)); sleep 0.5
+        a=$(user "busctl --user get-property org.pulseaudio.Server /org/pulseaudio/server_lookup1 org.PulseAudio.ServerLookup1 Address" 2>/dev/null | cut -d'"' -f2)
+        steps=$(mainvolume "$a" Get StepCount) || continue
+        [ "$steps" -gt 1 ] || continue
+        step=$((($1 * (steps - 1) + 50) / 100))
+        mainvolume "$a" Set CurrentStep variant:uint32:$step >/dev/null
+        sleep 4   # the shell may still have a tapped level to hand over
+        [ "$(mainvolume "$a" Get CurrentStep)" = $step ] && return
+    done
+    return 1
+}
+mainvolume() { user "dbus-send --peer=$1 --print-reply=literal /com/meego/mainvolume2 org.freedesktop.DBus.Properties.$2 string:com.Meego.MainVolume2 string:$3 $4" 2>/dev/null | grep -o 'uint32 [0-9]*' | cut -d' ' -f2 | grep . || [ $2 = Set ]; }
 saved() { sed -n "s,^$1|,,p" $SAVED/keys; }
 putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf reset $1"; fi; }
 
@@ -54,6 +72,8 @@ putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf re
 restore() {
     [ -s $SAVED/keys ] || return
     powerdup; stopours
+    # The stored volume only mirrors the level PulseAudio keeps.
+    [ ! -s $SAVED/volume ] || { volume $(cat $SAVED/volume) && rm $SAVED/volume; }
     for k in $KEYS; do [ "$(dget $k)" = "$(saved $k)" ] || putkey $k; done
     [ "$(pjson GetActiveProfile)" = "$(cat $SAVED/profile)" ] || pcall SetActiveProfile s "$(cat $SAVED/profile)" >/dev/null
     pcall SetBandSchedule s "$(cat $SAVED/band)" >/dev/null
@@ -213,8 +233,10 @@ t_pickers() {
     tap 200 309 2; swipe 90 200 230 204 1.5; tap 200 258 2   # Glances, back, Sound
     a=$(dget $v); x=90; y=260; b=$((a - 10)); [ $a -lt 10 ] && { x=260; y=90; b=$((a + 10)); }
     # PulseAudio is still starting when the page closes.
+    echo $a > $SAVED/volume
     tap $x 265; swipe 90 180 230 184; sleep 12; same "volume sticks after leaving Sound" $b "$(dget $v)"
     son 1; tap 200 192 2; tap $y 265; swipe 90 180 230 184; sleep 12; same "volume put back" $a "$(dget $v)"
+    [ "$(dget $v)" != $a ] || rm $SAVED/volume
     dset $WALLPAPER "$w"; son 1; tap 200 258 2
     swipe 90 200 230 204; same "a swipe over the wallpapers picks none" "$w" "$(dget $WALLPAPER)"
     tap 200 192 2; tap 240 200 2; same "a tap only previews a wallpaper" "$w" "$(dget $WALLPAPER)"
