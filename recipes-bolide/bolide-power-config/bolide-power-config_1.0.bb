@@ -25,6 +25,7 @@ SRC_URI = " \
     file://bluetooth-deps.conf \
     file://sensorfwd-deps.conf \
     file://pulseaudio-user-deps.conf \
+    file://user-nice.conf \
     file://pulseaudio-socket-user-deps.conf \
     file://bolide-ngfd.service \
     file://com.nokia.NonGraphicFeedback1.Backend.system-service \
@@ -144,6 +145,9 @@ do_install() {
     install -d ${D}${systemd_system_unitdir}/user@1000.service.wants
     ln -sf ../bolide-ngfd.service \
         ${D}${systemd_system_unitdir}/user@1000.service.wants/bolide-ngfd.service
+    install -d ${D}${systemd_system_unitdir}/user@1000.service.d
+    install -m 0644 ${UNPACKDIR}/user-nice.conf \
+        ${D}${systemd_system_unitdir}/user@1000.service.d/10-bolide-nice.conf
     install -d ${D}${datadir}/dbus-1/system-services
     install -m 0644 ${UNPACKDIR}/com.nokia.NonGraphicFeedback1.Backend.system-service \
         ${D}${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service
@@ -200,6 +204,7 @@ FILES:${PN} = " \
     ${systemd_system_unitdir}/suspend-helper.service \
     ${systemd_system_unitdir}/bolide-ngfd.service \
     ${systemd_system_unitdir}/user@1000.service.wants/bolide-ngfd.service \
+    ${systemd_system_unitdir}/user@1000.service.d/ \
     ${datadir}/dbus-1/system-services/com.nokia.NonGraphicFeedback1.Backend.service \
     ${systemd_system_unitdir}/bolide-powerd.service.d/ \
     ${systemd_system_unitdir}/wlan-module-load.service.d/ \
