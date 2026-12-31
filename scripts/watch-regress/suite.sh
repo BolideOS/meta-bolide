@@ -29,8 +29,12 @@ save() {
     pcall GetChargeLimitEnabled > $SAVED/limit-on
     pcall GetChargeLimitPercent > $SAVED/limit
     pcall GetDisplayTimeoutMs > $SAVED/timeout
+    level > $SAVED/level
     for k in $KEYS; do echo "$k|$(dget $k)"; done > $SAVED/keys
 }
+mce() { m=$1; shift; dbus-send --system --print-reply=literal --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.$m string:/system/osso/dsm/display/display_brightness "$@"; }
+# level [PERCENT]: reads or sets the screen brightness.
+level() { if [ -n "$1" ]; then mce set_config variant:int32:$1 | awk '{print $NF}'; else mce get_config | awk '{print $NF}'; fi; }
 saved() { sed -n "s,^$1|,,p" $SAVED/keys; }
 putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf reset $1"; fi; }
 
@@ -45,6 +49,7 @@ restore() {
     pcall SetChargeLimitPercent $(cat $SAVED/limit) >/dev/null
     pcall SetChargeLimitEnabled $(cat $SAVED/limit-on) >/dev/null
     pcall SetDisplayTimeoutMs $(cat $SAVED/timeout) >/dev/null
+    [ "$(level)" = "$(cat $SAVED/level)" ] || level $(cat $SAVED/level) >/dev/null
     old=$(field yoga < $SAVED/workouts); [ -n "$old" ] && pcall SetWorkoutProfile ss yoga "$old" >/dev/null
     for id in $(pjson GetProfiles | grep -o '"id":"[^"]*regress[^"]*"' | cut -d'"' -f4); do pcall DeleteProfile s "$id" >/dev/null; done
 }
@@ -159,6 +164,38 @@ t_screen() {
     swipe 160 4 160 330
     limit=$(($(cut -d' ' -f2 $SAVED/timeout) + 4000))
     below "goes dark when left alone" $(waitpanel off $((limit + 2000))) $limit
+    # An app may hold the screen on. An off asked for meanwhile is refused, but
+    # the screen must not stay lit afterwards. Only the caller can release its
+    # hold, and each busctl call is a new caller, so let the hold run
+    # out, but only after powerd's 3 s blank watchdog has looked.
+    son 1; pcall AcquireDisplayInputLease si regress 6000 >/dev/null
+    pcall RequestDisplayState b false >/dev/null; sleep 1
+    same "an app can hold the screen on" on "$(panelon && echo on)"
+    below "goes dark after an app let go of the screen" $(waitpanel off $((limit + 8000))) $((limit + 5000))
+}
+
+# Nothing may leave the wearer with a screen too dark to read.
+t_brightness() {
+    level 70 >/dev/null; same "brightness of -1 is refused" "false 70" "$(level -1) $(level)"
+    level 1 >/dev/null; same "brightness has a floor" 10 "$(level)"
+    # 60 is what apps assume until they have read the real level.
+    for v in 70 60; do
+        level $v >/dev/null; soff; son 1.5
+        launchms asteroid-flashlight >/dev/null; swipe 5 180 260 180 2
+        same "brightness $v after a short flashlight" $v "$(level)"
+        launchms asteroid-flashlight >/dev/null; sleep 2; m=$(level); swipe 5 180 260 180 2
+        same "flashlight at $v is bright, then gives it back" "100 $v" "$m $(level)"
+    done
+    level 20 >/dev/null; soff; sleep 13; n=0
+    while [ $n -lt 3 ]; do
+        n=$((n + 1)); pcall RequestDisplayState b true >/dev/null; sleep 0.7
+        [ $n -lt 3 ] && { pcall RequestDisplayState b false >/dev/null & waitpanel off >/dev/null; sleep 0.3; }
+    done
+    n=0; while [ "$(level)" != 100 ] && [ $n -lt 10 ]; do sleep 0.3; n=$((n + 1)); done
+    same "three wakes in a row make a dim screen bright" 100 "$(level)"
+    level 40 >/dev/null; sleep 2.5; restart_powerd; restart_shell
+    same "brightness after a restart" 40 "$(level)"
+    level $(cat $SAVED/level) >/dev/null; soff
 }
 
 # Notifications, events and Start workout, one swipe from the watch face.
@@ -241,8 +278,9 @@ t_workout() {
 cd $D; rm -rf $SAVED
 guard "${IDLE:-30}"
 save; clearlog
-[ $# -gt 0 ] || set -- services screen settings launchers quickpanel swipepages apps stayon services
+[ $# -gt 0 ] || set -- services screen brightness settings launchers quickpanel swipepages apps stayon services
 for t in "$@"; do echo "== $t"; t_$t; done
+same "brightness unchanged" "$(cat $SAVED/level)" "$(level)"
 restore; soff
 echo "== $fails failed"
 [ $fails -eq 0 ]

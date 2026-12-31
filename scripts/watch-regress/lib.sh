@@ -52,11 +52,13 @@ KIRQ=$(awk -F: '/gpio_key/{print $1+0}' /proc/interrupts)
 real() { awk -v t=$((TIRQ+3)) -v k=$((KIRQ+3)) '/^intr/{print $t, $k}' /proc/stat; }
 # waitidle [SECONDS]: return once nobody has used the watch for SECONDS.
 waitidle() {
-    local n r q
-    n=0; r=$(real)
+    local n r q w
+    n=0; w=0; r=$(real)
     while [ $n -lt "${1:-45}" ]; do
         sleep 3; q=$(real)
         if panelon || [ "$q" != "$r" ]; then n=0; else n=$((n + 3)); fi
+        w=$((w + 1)); [ $((w % 20)) -eq 0 ] &&
+            echo "INFO waiting for an idle watch, screen $(panelon && echo on || echo off)"
         r=$q
     done
 }

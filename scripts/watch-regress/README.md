@@ -11,6 +11,7 @@ Runs on a real watch over adb and prints one PASS or FAIL line per check.
 | `screen` | slowest of 12 wakes and screen-offs, touch right after a wake, inactivity blank |
 | `settings` | settings are accepted, survive a restart of powerd and the shell, and can be put back |
 | `launchers` | every launcher opens and returns to the watch face, also after scrolling |
+| `brightness` | no value can make the screen unreadable, flashlight gives the level back, three wakes brighten a dim screen |
 | `quickpanel` | mute, airplane mode, brightness page, lock tile |
 | `swipepages` | the pages left and right of the watch face for each arrangement |
 | `apps` | cold and warm start of every installed app against 600 ms; an open app runs at normal priority and uses no CPU while idle |
