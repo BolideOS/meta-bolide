@@ -150,7 +150,6 @@ t_quickpanel() {
 
 t_screen() {
     worst_off=0; worst_on=0; n=0
-    # The reply to an off request comes seconds later, once touch has stopped.
     while [ $n -lt 12 ]; do
         n=$((n + 1))
         s=$(now); pcall RequestDisplayState b true >/dev/null; waitpanel on >/dev/null; t=$(($(now) - s)); [ $t -gt $worst_on ] && worst_on=$t
@@ -160,6 +159,19 @@ t_screen() {
     done
     below "slowest of 12 wakes" $worst_on 1200
     below "slowest of 12 screen-offs" $worst_off 1000
+    # Off and on again in quick succession, without waiting for any reply.
+    worst_off=0; worst_on=0; n=0
+    while [ $n -lt 8 ]; do
+        n=$((n + 1))
+        s=$(now); pcall RequestDisplayState b true >/dev/null & waitpanel on >/dev/null; t=$(($(now) - s)); [ $t -gt $worst_on ] && worst_on=$t
+        sleep 0.7
+        s=$(now); pcall RequestDisplayState b false >/dev/null & waitpanel off >/dev/null; t=$(($(now) - s)); [ $t -gt $worst_off ] && worst_off=$t
+        sleep 0.3
+    done
+    below "slowest of 8 quick wakes" $worst_on 1200
+    below "slowest of 8 quick screen-offs" $worst_off 1000
+    same "touch controller sleeps deeply when dark" 0 "$(cat /sys/bus/i2c/drivers/cyttsp5_i2c_adapter/*/easy_wakeup_enable 2>/dev/null)"
+    sleep 2
     mark; son 1; swipe 160 330 160 60; same "touch works right after a wake" "0,1" "$(panel)"
     swipe 160 4 160 330
     limit=$(($(cut -d' ' -f2 $SAVED/timeout) + 4000))

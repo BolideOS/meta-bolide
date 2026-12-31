@@ -228,7 +228,7 @@ The bundles own these members:
 | Modem | Beluga `rmt_storage` holder; no LTE demand by default |
 | GNSS | vendor GNSS HAL, optional Geoclue Hybris provider |
 | Sensors | OPPO `deamonserver`, vendor Sensors HAL, SensorFW |
-| Touch | cyttsp5 easy-wake sysfs; no boot consumer, powerd-owned demand |
+| Touch | cyttsp5 easy-wake sysfs; no boot consumer, not used with the native display backend |
 
 Permanent masks are reserved for obsolete/terminal services; gated units are
 disabled rather than masked. `bolide-powerd.service` no longer pulls in BlueZ
@@ -278,6 +278,12 @@ Do not enable a screen watcher just to obtain the record: that would add
 standby behavior and invalidate the stock-path comparison.
 
 ### Demand-controlled touch easy wake
+
+The default native display backend never starts or stops this bundle. The kernel
+reads `easy_wakeup_enable` only while the touch controller goes to sleep, so
+powerd clears the flag itself right before each panel-off request, and touch
+input needs nothing after a wake. The rest of this section applies only to the
+legacy MCE backend, where tap-to-wake can be on.
 
 Powerd may request `bolide-subsystem@touch.service` while a UI/touch-input lease
 needs easy wake, then stop it when that demand ends. Touch is not enabled by any
