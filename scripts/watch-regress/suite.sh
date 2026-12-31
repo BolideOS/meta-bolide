@@ -271,11 +271,11 @@ t_stayon() {
 
 # Writes short workouts to the health database, so it only runs when asked for.
 t_workout() {
-    for w in yoga outdoor_run hike; do
+    for w in yoga outdoor_walk outdoor_run hike; do
         s=$(now); pcall StartWorkout s $w >/dev/null; while ! wactive && [ $(($(now) - s)) -lt 16000 ]; do sleep 0.2; done
         below "start $w" $(($(now) - s)) 6000
         sleep 8; same "$w profile" "$(field $w < $SAVED/workouts)" "$(pjson GetActiveProfile)"
-        gnss=inactive; [ $w = yoga ] || gnss=active
+        case $w in yoga|outdoor_walk) gnss=inactive;; *) gnss=active;; esac
         same "$w GPS" $gnss "$(systemctl is-active bolide-hardware@gnss)"
         # The workout comes back once powerd has checked the hardware again.
         [ $w = outdoor_run ] && { s=$(now); restart_powerd; while ! wactive && [ $(($(now) - s)) -lt 30000 ]; do sleep 0.5; done
