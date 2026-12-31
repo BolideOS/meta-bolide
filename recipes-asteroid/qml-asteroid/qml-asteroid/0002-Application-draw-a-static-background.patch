@@ -1,0 +1,75 @@
+From cf64f0911aa784f91b128a713d08628e992dcb17 Mon Sep 17 00:00:00 2001
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Wed, 30 Dec 2026 17:45:16 -0800
+Subject: [PATCH] Application: draw a static background
+
+The animated FlatMesh redrew the whole screen on every frame for as long as an
+application was open, even when nothing on it changed. That kept the CPU, the
+GPU and the compositor busy, slowed application start and used battery. Draw a
+plain gradient from the same two colors instead.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/controls/qml/Application.qml | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/src/controls/qml/Application.qml b/src/controls/qml/Application.qml
+index af4be44..8316b07 100644
+--- a/src/controls/qml/Application.qml
++++ b/src/controls/qml/Application.qml
+@@ -23,7 +23,7 @@ import org.asteroid.utils 1.0
+ /*!
+     \qmltype Application
+     \inqmlmodule org.asteroid.controls
+-    \brief Shows a flat mesh background with indicators.
++    \brief Shows a gradient background with indicators.
+ 
+     The Application type is intended to be used as the top level QML object
+     for graphical applications on AsteroidOS.  By default only the top and
+@@ -36,7 +36,7 @@ import org.asteroid.utils 1.0
+     import org.asteroid.controls 1.0
+ 
+     Application {
+-        // show a purple-ish flat mesh background
++        // show a purple-ish background
+         id: myapp
+         centerColor: "#00010B"
+         outerColor: "#E044A6"
+@@ -59,13 +59,13 @@ Application_p {
+     anchors.fill: parent
+ 
+     /*!
+-        Outer color for the flat mesh.
++        Color at the bottom of the background.
+      */
+-    property alias outerColor: fm.outerColor
++    property color outerColor: "#000000"
+     /*!
+-        Inner color for the flat mesh.
++        Color at the top of the background, darkened to keep text legible.
+      */
+-    property alias centerColor: fm.centerColor
++    property color centerColor: "#333333"
+ 
+     function animIndicators() {
+         rightIndicator.animate();
+@@ -74,9 +74,14 @@ Application_p {
+         bottomIndicator.animate();
+     }
+ 
+-    FlatMesh {
+-        id: fm
++    // A FlatMesh here would redraw the whole screen on every frame for as long
++    // as the application is open.
++    Rectangle {
+         anchors.fill: parent
++        gradient: Gradient {
++            GradientStop { position: 0.0; color: Qt.darker(centerColor, 1.6) }
++            GradientStop { position: 1.0; color: outerColor }
++        }
+     }
+ 
+     /*!
+-- 
+2.56.1
+

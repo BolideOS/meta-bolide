@@ -1,0 +1,32 @@
+From 5e353eb3b611b37638ee0da0fe55f7006c13b454 Mon Sep 17 00:00:00 2001
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Wed, 30 Dec 2026 17:46:40 -0800
+Subject: [PATCH] Repaint the measuring arc once per degree
+
+The arc is a full-screen Canvas that was repainted on every animation frame,
+which kept half a CPU core busy for as long as a measurement took.
+
+Upstream-Status: Pending
+---
+ src/main.qml | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/main.qml b/src/main.qml
+index dcd7abf..c578613 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -56,7 +56,10 @@ Application {
+                                  -6
+     property int pulseWidth: pulseToggle ? Dims.h(20) : Dims.h(26)
+ 
+-    onArcEndChanged: canvas.requestPaint()
++    // While measuring, the arc creeps along for 30 s. Whole degrees look the
++    // same and spare repainting a full-screen canvas on every frame.
++    readonly property int arcEndStep: Math.round(arcEnd)
++    onArcEndStepChanged: canvas.requestPaint()
+     onArcBpmOffsetChanged: canvas.requestPaint()
+ 
+     HrmSensor {
+-- 
+2.56.1
+
