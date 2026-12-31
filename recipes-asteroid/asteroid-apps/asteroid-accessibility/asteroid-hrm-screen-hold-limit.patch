@@ -1,0 +1,34 @@
+From 0911c16cad8da0a4345a2c9014bd8d067f0ec99c Mon Sep 17 00:00:00 2001
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Thu, 31 Dec 2026 00:35:52 -0800
+Subject: [PATCH] Stop holding the screen on when no pulse is found
+
+The app keeps the screen on until the second reading. With the watch off the
+wrist there is none, and the screen stayed lit until the app was closed.
+
+Upstream-Status: Pending
+---
+ src/main.qml | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/main.qml b/src/main.qml
+index c578613..c7b3116 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -73,6 +73,13 @@ Application {
+         }
+     }
+ 
++    // Without a pulse (watch off the wrist) no reading ever ends the hold.
++    Timer {
++        interval: 45000
++        running: true
++        onTriggered: DisplayBlanking.preventBlanking = false
++    }
++
+     Timer {
+         id: pulseTimer
+         interval: 1000 / (app.bpm / 30)
+-- 
+2.56.1
+
