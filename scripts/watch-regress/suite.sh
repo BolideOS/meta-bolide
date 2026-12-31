@@ -1,0 +1,248 @@
+#!/bin/sh
+# On-watch regression suite. Run it through run.sh, or see README.md.
+. /tmp/watch-regress/lib.sh
+SAVED=$D/saved
+LAUNCHERS=/usr/share/bolide-launcher/applauncher
+
+# Every setting is changed, read back, and read again after a restart of
+# powerd and the shell.
+DCONF="
+/org/bolideos/settings/use-12h-format|true|false
+/org/bolideos/settings/use-fahrenheit|true|false
+/desktop/bolide/last-volume|40|70
+/desktop/bolide/nightstand/enabled|true|false
+/desktop/bolide/nightstand/delay|10|20
+/desktop/bolide/nightstand/brightness|40|50
+/desktop/bolide/swipe-pages|'workout,notifications'|'events,workout'
+/desktop/bolide/applauncher|'file://$LAUNCHERS/000-vertical.qml'|'file://$LAUNCHERS/006-glances.qml'
+/org/bolideos/calendar/week-start|1|0
+/org/bolideos/calendar/view-mode|'week'|'month'
+"
+# The settings the sections change. An empty saved value means "never set".
+KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level"
+save() {
+    mkdir -p $SAVED
+    pjson GetActiveProfile > $SAVED/profile
+    pjson GetBandSchedule > $SAVED/band
+    pjson GetHealthSettings > $SAVED/health
+    pjson GetWorkoutProfiles > $SAVED/workouts
+    pcall GetChargeLimitEnabled > $SAVED/limit-on
+    pcall GetChargeLimitPercent > $SAVED/limit
+    pcall GetDisplayTimeoutMs > $SAVED/timeout
+    for k in $KEYS; do echo "$k|$(dget $k)"; done > $SAVED/keys
+}
+saved() { sed -n "s,^$1|,,p" $SAVED/keys; }
+putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf reset $1"; fi; }
+
+# Puts back what save() read. Safe to call twice, and after an abort.
+restore() {
+    [ -s $SAVED/keys ] || return
+    wactive && pcall StopWorkout >/dev/null
+    for k in $KEYS; do [ "$(dget $k)" = "$(saved $k)" ] || putkey $k; done
+    [ "$(pjson GetActiveProfile)" = "$(cat $SAVED/profile)" ] || pcall SetActiveProfile s "$(cat $SAVED/profile)" >/dev/null
+    pcall SetBandSchedule s "$(bandjson $SAVED/band)" >/dev/null
+    pcall SetHealthSettings s "$(cat $SAVED/health)" >/dev/null
+    pcall SetChargeLimitPercent $(cat $SAVED/limit) >/dev/null
+    pcall SetChargeLimitEnabled $(cat $SAVED/limit-on) >/dev/null
+    pcall SetDisplayTimeoutMs $(cat $SAVED/timeout) >/dev/null
+    old=$(field yoga < $SAVED/workouts); [ -n "$old" ] && pcall SetWorkoutProfile ss yoga "$old" >/dev/null
+    for id in $(pjson GetProfiles | grep -o '"id":"[^"]*regress[^"]*"' | cut -d'"' -f4); do pcall DeleteProfile s "$id" >/dev/null; done
+}
+wactive() { pjson GetWorkoutState | grep -q '^{"active":true'; }
+wbusy() { pjson GetWorkoutState | grep -qE '^\{"active":true|"status":"(starting|resuming|stopping)"'; }
+bandjson() {
+    printf '{"enabled":%s,"heart_rate":%s,"bedtime_minute":%s,"wake_minute":%s,"min_battery_percent":%s}' \
+        $(field enabled <$1) $(field heart_rate <$1) $(field bedtime_minute <$1) $(field wake_minute <$1) $(field min_battery_percent <$1)
+}
+
+restart_powerd() { local n; systemctl restart bolide-powerd; n=0; until pcall GetActiveProfile | grep -q '^s "' || [ $n -gt 20 ]; do sleep 1; n=$((n + 1)); done; sleep 4; }
+# systemd reopens the log without emptying it, so old lines would stay behind.
+restart_shell() { user "systemctl --user restart bolide-shell"; sleep 8; clearlog; }
+
+t_services() {
+    for s in bolide-powerd sensorfwd; do same "service $s" active "$(systemctl is-active $s)"; done
+    for s in bolide-shell booster-qtcomponents-qt5; do same "user service $s" active "$(user "systemctl --user is-active $s")"; done
+    x=$(pjson GetSensorDiagnostics)
+    same "sensor backend" true "$(echo "$x" | field backend_ready)"
+    same "no pending sensor changes" "[]" "$(echo "$x" | grep -o '"pending_sensor_states":\[[^]]*\]' | cut -d: -f2-)"
+    same "display fault" "" "$(pjson GetDisplayState | field fault)"
+}
+
+t_settings() {
+    echo "$DCONF" | while IFS='|' read k a b; do
+        [ -n "$k" ] || continue
+        v=$a; [ "$(dget $k)" = "$a" ] && v=$b
+        dset $k "$v"; echo "$k|$v|$(dget $k)"
+    done > $D/dconf.set
+    while IFS='|' read k v r; do same "set $k" "$v" "$r"; done < $D/dconf.set
+
+    n=steps_only; [ "$(cat $SAVED/profile)" = $n ] && n=week
+    pcall SetActiveProfile s $n >/dev/null
+    hr=true; [ "$(field heart_rate < $SAVED/band)" = true ] && hr=false
+    same "band accepted" "b true" "$(pcall SetBandSchedule s "{\"enabled\":true,\"heart_rate\":$hr,\"bedtime_minute\":1395,\"wake_minute\":405,\"min_battery_percent\":12}")"
+    same "charge limit accepted" "b true" "$(pcall SetChargeLimitPercent i 80)"
+    same "screen timeout accepted" "b true" "$(pcall SetDisplayTimeoutMs i 15000)"
+    same "charge limit switch accepted" "b true" "$(pcall SetChargeLimitEnabled b true)"
+    wp=steps_only
+    pjson GetWorkoutProfileChoices | grep -q '"health_outdoor"' && wp=health_outdoor
+    same "workout profile accepted" "b true" "$(pcall SetWorkoutProfile ss yoga $wp)"
+    copy=$(pjson GetProfile s week | sed 's/"id":"week"/"id":"regress_copy"/; s/"name":"[^"]*"/"name":"Regress"/; s/"builtin":true/"builtin":false/')
+    id=$(pjson AddProfile s "$copy")
+    case $id in *regress*) pass "profile added as $id";; *) fail "profile not added: $id";; esac
+
+    check_powerd() {
+        same "$1 active profile" $n "$(pjson GetActiveProfile)"
+        pjson GetBandSchedule > $D/band
+        same "$1 band times" "true $hr 1395 405 12" "$(field enabled <$D/band) $(field heart_rate <$D/band) $(field bedtime_minute <$D/band) $(field wake_minute <$D/band) $(field min_battery_percent <$D/band)"
+        same "$1 charge limit" "b true i 80" "$(pcall GetChargeLimitEnabled) $(pcall GetChargeLimitPercent)"
+        same "$1 screen timeout" "i 15000" "$(pcall GetDisplayTimeoutMs)"
+        same "$1 workout profile" $wp "$(pjson GetWorkoutProfiles | field yoga)"
+        same "$1 profile copy" Regress "$(pjson GetProfile s "$id" | field name)"
+    }
+    check_powerd "read back"
+    restart_powerd; restart_shell
+    check_powerd "after restart"
+    while IFS='|' read k v r; do same "after restart $k" "$v" "$(dget $k)"; done < $D/dconf.set
+    restore; restart_shell
+    for k in $KEYS; do same "restored $k" "$(saved $k)" "$(dget $k)"; done
+    same "profile restored" "$(cat $SAVED/profile)" "$(pjson GetActiveProfile)"
+    same "band restored" "$(bandjson $SAVED/band)" "$(pjson GetBandSchedule > $D/band; bandjson $D/band)"
+    same "workout profiles restored" "$(cat $SAVED/workouts)" "$(pjson GetWorkoutProfiles)"
+}
+
+t_launchers() {
+    for f in $(ls $LAUNCHERS); do
+        soff; dset /desktop/bolide/applauncher "'file://$LAUNCHERS/$f'"; mark; son 2
+        swipe 160 330 160 60; o=$(panel)
+        swipe 160 90 160 330; a=$(panel)
+        swipe 160 330 160 60; swipe 160 300 160 80 0.8; swipe 160 300 160 80
+        n=0; while [ $n -lt 6 ]; do n=$((n + 1)); swipe 160 90 160 330; b=$(panel); [ "$b" = "0,0" ] && break; done
+        swipe 160 330 160 60; swipe 160 4 160 330
+        same "launcher $f opens and closes" "0,1 0,0 0,0 0,0" "$o $a $b $(panel)"
+    done
+    putkey /desktop/bolide/applauncher
+}
+
+backlight() { cat /sys/class/leds/lcd-backlight/brightness 2>/dev/null || cat /sys/class/backlight/*/brightness; }
+radios() { dbus-send --system --print-reply=literal --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.get_radio_states | awk '{print $2}'; }
+pulldown() { soff; son 2; swipe 160 20 160 330 1.5; }
+t_quickpanel() {
+    pulldown
+    a=$(dget /desktop/bolide/pre-mute-level); tap 70 122 1; b=$(dget /desktop/bolide/pre-mute-level)
+    tap 70 122 1; c=$(dget /desktop/bolide/pre-mute-level)
+    if [ "$a" = "$c" ] && [ "$a" != "$b" ]; then pass "mute and unmute"; else fail "mute: $a $b $c"; fi
+    a=$(radios); tap 160 122 3; b=$(radios); tap 160 122 3; c=$(radios)
+    if [ "$a" = "$c" ] && [ "$a" != "$b" ]; then pass "airplane mode on and off"; else fail "airplane mode: $a $b $c"; fi
+    pulldown; swipe 260 170 60 170
+    a=$(backlight); tap 70 122 1.5; tap 60 200 1; b=$(backlight); tap 260 200 1; c=$(backlight)
+    if [ "$b" -lt "$a" ] && [ "$c" -gt "$b" ]; then pass "brightness page - and +"; else fail "brightness: $a $b $c"; fi
+    tap 60 200 0.5; tap 60 200 0.5; soff; son 2
+    same "a darker level is dropped when the screen goes off" "$a" "$(backlight)"
+    pulldown; swipe 260 170 60 170
+    s=$(now); $G 160 122 160 122 60 & r=$!; waitpanel off >/dev/null; below "lock tile to dark" $(($(now) - s)) 1000; wait $r
+    sleep 1
+}
+
+t_screen() {
+    worst_off=0; worst_on=0; n=0
+    # The reply to an off request comes seconds later, once touch has stopped.
+    while [ $n -lt 12 ]; do
+        n=$((n + 1))
+        s=$(now); pcall RequestDisplayState b true >/dev/null; waitpanel on >/dev/null; t=$(($(now) - s)); [ $t -gt $worst_on ] && worst_on=$t
+        sleep 1.5
+        s=$(now); pcall RequestDisplayState b false >/dev/null & r=$!; waitpanel off >/dev/null; t=$(($(now) - s)); [ $t -gt $worst_off ] && worst_off=$t; wait $r
+        sleep 1.5
+    done
+    below "slowest of 12 wakes" $worst_on 1200
+    below "slowest of 12 screen-offs" $worst_off 1000
+    mark; son 1; swipe 160 330 160 60; same "touch works right after a wake" "0,1" "$(panel)"
+    swipe 160 4 160 330
+    limit=$(($(cut -d' ' -f2 $SAVED/timeout) + 4000))
+    below "goes dark when left alone" $(waitpanel off $((limit + 2000))) $limit
+}
+
+# Notifications, events and Start workout, one swipe from the watch face.
+t_swipepages() {
+    for v in "'events,notifications'" "'workout,notifications'" "'events,workout'"; do
+        soff; dset /desktop/bolide/swipe-pages "$v"; mark; son 2
+        swipe 280 180 40 180; a=$(panel); swipe 40 180 280 180; b=$(panel)
+        swipe 40 180 280 180; c=$(panel); swipe 280 180 40 180; d=$(panel)
+        same "swipe pages $v" "1,0 0,0 -1,0 0,0" "$a $b $c $d"
+    done
+    putkey /desktop/bolide/swipe-pages
+}
+
+apps() { sed -n 's/^Exec=\([^ ]*\).*/\1/p' /usr/share/applications/*.desktop; }
+apppids() { ps w | grep "[/]usr/lib/$1.so\|[[]$1[]]" | awk '{print $1}'; }
+appkill() { for p in $(apppids $1); do kill $p 2>/dev/null; done; }
+# cputicks APP: CPU time used so far, in 1/100 s.
+cputicks() { for p in $(apppids $1); do awk '{print $14 + $15}' /proc/$p/stat; return; done; echo 0; }
+# launchms APP: starts the app and prints the time until its window is on screen.
+launchms() {
+    pcall RequestInteractionBoost i 5000 >/dev/null; mark; line=
+    # Timed inside the user's session: a tap on the watch does not pay for su.
+    s=$(user "date +%s%3N; exec /usr/bin/invoker --single-instance --type=qtcomponents-qt5 --no-wait /usr/lib/$1.so >/dev/null 2>&1")
+    n=0; while [ $n -lt 100 ]; do line=$(since | grep -m1 "onWindowAdded:.*isInProcess=false"); [ -n "$line" ] && break; sleep 0.05; n=$((n + 1)); done
+    t=$(echo "$line" | sed -n 's/.* at \([0-9]*\)$/\1/p'); echo $((${t:-$((s - 1))} - s))
+}
+t_apps() {
+    for app in $(apps); do
+        appkill $app; soff; son 1.5
+        for run in cold warm; do
+            t=$(launchms $app)
+            # One retry, so a passing hiccup does not count as a slow app.
+            [ $t -ge 0 ] && [ $t -le 600 ] || { sleep 1; appkill $app; sleep 1.5; t=$(launchms $app); }
+            below "launch $app $run" $t 600
+            [ $run = cold ] && same "priority of $app" 0 "$(for p in $(apppids $app); do awk '{print $19}' /proc/$p/stat; break; done)"
+            # An open app that nobody touches must not keep redrawing. HRM animates while it measures.
+            if [ $run = warm ] && [ $app != asteroid-hrm ]; then
+                sleep 2.5; c=$(cputicks $app); sleep 2; below "idle CPU $app" $((($(cputicks $app) - c) / 2)) 5 %
+            fi
+            sleep 1; appkill $app; sleep 1.5
+        done
+    done
+    soff
+}
+
+# The panel must stay lit for as long as it is being touched.
+t_stayon() {
+    for app in bolide-calculator bolide-calendar; do
+        soff; son 1.5
+        user "/usr/bin/invoker --single-instance --type=qtcomponents-qt5 --no-wait /usr/lib/$app.so" >/dev/null 2>&1; sleep 2
+        n=0; dark=0; while [ $n -lt 30 ]; do n=$((n + 1)); tap $((60 + n % 3 * 90)) 210 2; panelon || dark=$((dark + 1)); done
+        same "screen stays on during 70 s of use in $app" 0 $dark
+        appkill $app; sleep 1
+    done
+    soff
+}
+
+# Writes short workouts to the health database, so it only runs when asked for.
+t_workout() {
+    for w in yoga outdoor_run hike; do
+        s=$(now); pcall StartWorkout s $w >/dev/null; while ! wactive && [ $(($(now) - s)) -lt 16000 ]; do sleep 0.2; done
+        below "start $w" $(($(now) - s)) 6000
+        sleep 8; same "$w profile" "$(field $w < $SAVED/workouts)" "$(pjson GetActiveProfile)"
+        gnss=inactive; [ $w = yoga ] || gnss=active
+        same "$w GPS" $gnss "$(systemctl is-active bolide-hardware@gnss)"
+        # The workout comes back once powerd has checked the hardware again.
+        [ $w = outdoor_run ] && { s=$(now); restart_powerd; while ! wactive && [ $(($(now) - s)) -lt 30000 ]; do sleep 0.5; done
+            below "$w back after a powerd restart" $(($(now) - s)) 20000; }
+        # Stop has to work before that too.
+        [ $w = hike ] && restart_powerd
+        s=$(now); same "stop $w" "b true" "$(pcall StopWorkout)"; while wbusy && [ $(($(now) - s)) -lt 30000 ]; do sleep 0.2; done
+        limit=5000; [ $w = hike ] && limit=20000; below "stop $w" $(($(now) - s)) $limit
+        sleep 6; same "profile after $w" "$(cat $SAVED/profile)" "$(pjson GetActiveProfile)"
+        same "GPS off after $w" inactive "$(systemctl is-active bolide-hardware@gnss)"
+        id=$(pjson GetRecentWorkouts i 1 | field session_id); echo "INFO test workout $w $id"
+        same "$w summary" true "$(pjson GetWorkoutSummary s "$id" | field found)"
+    done
+}
+
+cd $D; rm -rf $SAVED
+guard "${IDLE:-30}"
+save; clearlog
+[ $# -gt 0 ] || set -- services screen settings launchers quickpanel swipepages apps stayon services
+for t in "$@"; do echo "== $t"; t_$t; done
+restore; soff
+echo "== $fails failed"
+[ $fails -eq 0 ]
