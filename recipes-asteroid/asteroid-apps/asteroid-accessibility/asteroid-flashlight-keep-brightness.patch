@@ -1,0 +1,63 @@
+From 7b96115b9a57273d04b8e0d04c2bfc3d3df92c92 Mon Sep 17 00:00:00 2001
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Wed, 30 Dec 2026 19:48:05 -0800
+Subject: [PATCH] Restore the brightness only when it is known
+
+The app wrote back -1 when it closed before the settings were read, or when
+the level equalled the default of DisplaySettings and no change was signalled.
+The screen then went to its darkest level and stayed there.
+
+Upstream-Status: Pending
+---
+ src/main.qml | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/main.qml b/src/main.qml
+index cac9f71..e29dca9 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -27,15 +27,22 @@ Application {
+     outerColor: "#000C07"
+     property int startBrightness: -1
+ 
++    // The level is unknown until the settings have been read. They do not
++    // signal a change when the level equals their built-in default.
++    function setLight(on) {
++        if (startBrightness > 0)
++            displaySettings.brightness = on ? displaySettings.maximumBrightness : startBrightness
++    }
++
+     DisplaySettings {
+         id: displaySettings
+-        onBrightnessChanged: {
+-            if (startBrightness != -1) {
++        onPopulatedChanged: {
++            if (!populated || startBrightness > 0) {
+                 return
+             }
+ 
+             startBrightness = brightness
+-            displaySettings.brightness = displaySettings.maximumBrightness
++            setLight(flashCircle.flashOn)
+         }
+     }
+ 
+@@ -63,7 +70,7 @@ Application {
+             anchors.fill: flashCircle
+             onClicked: {
+                 flashCircle.flashOn = !flashCircle.flashOn
+-                displaySettings.brightness = flashCircle.flashOn ? displaySettings.maximumBrightness : startBrightness
++                setLight(flashCircle.flashOn)
+             }
+         }
+ 
+@@ -74,5 +81,5 @@ Application {
+     }
+ 
+     Component.onCompleted: DisplayBlanking.preventBlanking = true
+-    Component.onDestruction: displaySettings.brightness = startBrightness
++    Component.onDestruction: setLight(false)
+ }
+-- 
+2.56.1
+
