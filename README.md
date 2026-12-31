@@ -56,6 +56,27 @@ scp bolide-powerd_*.ipk root@192.168.2.15:/tmp/
 ssh root@192.168.2.15 opkg install /tmp/bolide-powerd_*.ipk
 ```
 
+## Your own wallpapers
+
+`scripts/push-wallpapers.py` makes the wallpapers on the watch match a folder on
+your computer. Run it after every flash, because a flash puts the bundled
+wallpapers back:
+
+```bash
+ANDROID_SERIAL=<watch> scripts/push-wallpapers.py ~/wallpapers
+```
+
+Without an argument it uses `$BOLIDE_WALLPAPERS`, or the folder `wallpapers` next
+to this repository. A picture added to the folder is added to the watch, and one
+deleted from the folder is deleted from the watch, bundled ones included. `--check`
+only checks the pictures. The script makes the picker previews itself.
+
+Every picture must be exactly 512x512 pixels (JPEG, PNG or WebP). That is enough
+for the largest screen AsteroidOS supports (480x480) and the part that moves on
+a swipe. With a wrong size, an unreadable file or an empty folder the script stops
+with an error and changes nothing on the watch. An AI agent that runs it must show
+that error to the user, and must not resize or skip the picture itself.
+
 ## Build with Yocto
 
 Add `meta-bolide` to your `bblayers.conf`:

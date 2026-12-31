@@ -79,6 +79,8 @@ do_install:append() {
     if [ -d "${S}/src/watchfaces" ]; then
         install -m 0644 ${S}/src/watchfaces/*.qml ${D}/usr/share/bolide-launcher/watchfaces/
     fi
+    # Faces find their pictures next to the folder they are loaded from.
+    ln -s ../bolide-shell/watchfaces-img ${D}/usr/share/bolide-launcher/watchfaces-img
     if [ -d "${S}/src/applauncher" ]; then
         install -m 0644 ${S}/src/applauncher/*.qml ${D}/usr/share/bolide-launcher/applauncher/
     fi

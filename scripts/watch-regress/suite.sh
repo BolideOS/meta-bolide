@@ -21,7 +21,8 @@ DCONF="
 TILES=/desktop/bolide/quickpanel
 # The settings the sections change. An empty saved value means "never set".
 WALLPAPER=/desktop/bolide/background-filename
-KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $WALLPAPER $TILES/slider $TILES/enabled"
+FACE=/desktop/bolide/watchface
+KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $FACE $WALLPAPER $TILES/slider $TILES/enabled"
 # snapshot DIR: everything the sections change.
 snapshot() {
     mkdir -p $1
@@ -192,6 +193,19 @@ t_launchers() {
     putkey /desktop/bolide/applauncher
 }
 
+# Every watch face draws something on a black background, and logs no error.
+t_faces() {
+    dset $WALLPAPER "'solid:#000000'"
+    for f in /usr/share/bolide-launcher/watchfaces/*.qml; do
+        n=${f##*/}; dset $FACE "'file://$f'"; mark; son 2.5; shot face; soff
+        e=$(since | grep -E "watchfaces|Cannot open|Error:" | head -1)
+        # An empty screen is a picture of about 2 KB.
+        b=$(wc -c </tmp/regress-face.png)
+        if [ -n "$e" ]; then fail "face $n: $e"; elif [ "$b" -lt 6000 ]; then fail "face $n is empty"; else pass "face $n"; fi
+    done
+    rm -f /tmp/regress-face.png; putkey $FACE; putkey $WALLPAPER
+}
+
 backlight() { cat /sys/class/leds/lcd-backlight/brightness 2>/dev/null || cat /sys/class/backlight/*/brightness; }
 pulldown() { soff; son 2; swipe 160 20 160 330 1.5; }
 # Puts the tiles in known places, without Power off and Restart. A loaded song
@@ -224,24 +238,25 @@ t_quickpanel() {
     sleep 1; putkey $TILES/slider; putkey $TILES/enabled
 }
 
+# page KEY: opens a Settings page.
+page() { user "dbus-send --print-reply --dest=org.bolideos.Glances /org/bolideos/Glances org.bolideos.Glances.openSettingsPage string:$1" >/dev/null; sleep 2; }
 # Settings pages that change something: only a deliberate tap may do it, and
-# it has to stick after the page is closed. The taps follow the menu's order.
+# it has to stick after the page is closed.
 t_pickers() {
     v=/desktop/bolide/last-volume; w="'file:///usr/share/bolide-shell/wallpapers/full/008-celestial-ascension.jpg'"
-    placetiles || return
-    restart_shell; pulldown; tap 260 122 2.5
-    tap 200 309 2; swipe 90 200 230 204 1.5; tap 200 258 2   # Glances, back, Sound
+    restart_shell; son 1; page sound
     a=$(dget $v); x=90; y=260; b=$((a - 10)); [ $a -lt 10 ] && { x=260; y=90; b=$((a + 10)); }
     # PulseAudio is still starting when the page closes.
     echo $a > $SAVED/volume
     tap $x 265; swipe 90 180 230 184; sleep 12; same "volume sticks after leaving Sound" $b "$(dget $v)"
-    son 1; tap 200 192 2; tap $y 265; swipe 90 180 230 184; sleep 12; same "volume put back" $a "$(dget $v)"
+    son 1; page sound; tap $y 265; swipe 90 180 230 184; sleep 12; same "volume put back" $a "$(dget $v)"
     [ "$(dget $v)" != $a ] || rm $SAVED/volume
-    dset $WALLPAPER "$w"; son 1; tap 200 258 2
+    dset $WALLPAPER "$w"; son 1; page wallpaper
     swipe 90 200 230 204; same "a swipe over the wallpapers picks none" "$w" "$(dget $WALLPAPER)"
-    tap 200 192 2; tap 240 200 2; same "a tap only previews a wallpaper" "$w" "$(dget $WALLPAPER)"
+    # The page opens with the wallpaper in use on the right; tap the one next to it.
+    page wallpaper; tap 80 200 2; same "a tap only previews a wallpaper" "$w" "$(dget $WALLPAPER)"
     tap 240 325 1.5; [ "$(dget $WALLPAPER)" != "$w" ] && pass "Set applies it" || fail "Set did not change the wallpaper"
-    putkey $WALLPAPER; putkey $TILES/slider; putkey $TILES/enabled; swipe 70 200 230 204
+    putkey $WALLPAPER; swipe 70 200 230 204
 }
 
 t_screen() {
@@ -408,7 +423,7 @@ wbusy && ! ours && { echo "FAIL a workout is running"; exit 1; }
 [ ! -s $SAVED/keys ] || { echo "INFO putting back the settings of an earlier run"; finish; [ $fails -eq 0 ] || exit 1; }
 guard
 save; logstart
-[ $# -gt 0 ] || set -- services screen brightness settings launchers quickpanel pickers swipepages apps stayon services
+[ $# -gt 0 ] || set -- services screen brightness settings launchers faces quickpanel pickers swipepages apps stayon services
 for t in "$@"; do echo "== $t"; t_$t; done
 same "brightness unchanged" "$(cat $SAVED/level)" "$(level)"
 finish; soff
