@@ -269,12 +269,23 @@ t_stayon() {
     soff
 }
 
+# The workout page has to count on after a dark spell, so two screenshots differ.
+t_livepage() {
+    soff; dset /desktop/bolide/swipe-pages "'workout,notifications'"; son 1.5
+    swipe 280 180 40 180; tap 56 109 3; soff; sleep 8; son 1.5
+    shot 1; sleep 2; shot 2; soff
+    cmp -s /tmp/regress-1.png /tmp/regress-2.png
+    same "the workout page counts on after a wake" 1 $?
+    putkey /desktop/bolide/swipe-pages
+}
+
 # Writes short workouts to the health database, so it only runs when asked for.
 t_workout() {
     for w in yoga outdoor_walk outdoor_run hike; do
         s=$(now); pcall StartWorkout s $w >/dev/null; while ! wactive && [ $(($(now) - s)) -lt 16000 ]; do sleep 0.2; done
         below "start $w" $(($(now) - s)) 6000
         sleep 8; same "$w profile" "$(field $w < $SAVED/workouts)" "$(pjson GetActiveProfile)"
+        [ $w = outdoor_walk ] && t_livepage
         case $w in yoga|outdoor_walk) gnss=inactive;; *) gnss=active;; esac
         same "$w GPS" $gnss "$(systemctl is-active bolide-hardware@gnss)"
         # The workout comes back once powerd has checked the hardware again.

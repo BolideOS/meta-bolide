@@ -37,6 +37,14 @@ soff() { pcall RequestDisplayState b false >/dev/null; waitpanel off >/dev/null;
 tap() { $G $1 $2 $1 $2 60; sleep "${3:-0.4}"; }
 swipe() { $G $1 $2 $3 $4 220; sleep "${5:-1.2}"; }
 
+# shot NAME: a screenshot in /tmp/regress-NAME.png; the shell writes it, not root.
+shot() {
+    rm -f /tmp/regress-$1.png
+    dbus-send --system --print-reply --dest=org.nemomobile.lipstick /org/nemomobile/lipstick/screenshot \
+        org.nemomobile.lipstick.saveScreenshot string:/tmp/regress-$1.png >/dev/null 2>&1
+    sleep 0.5
+}
+
 # The shell's own log since mark().
 log() { if [ -s /tmp/shell.err ]; then cat /tmp/shell.err; else journalctl -b -q -o cat _COMM=bolide-shell; fi; }
 # Only its owner may empty a file in /tmp.

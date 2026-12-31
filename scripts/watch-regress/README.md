@@ -16,7 +16,7 @@ Runs on a real watch over adb and prints one PASS or FAIL line per check.
 | `swipepages` | the pages left and right of the watch face for each arrangement |
 | `apps` | cold and warm start of every installed app against 600 ms; an open app runs at normal priority and uses no CPU while idle |
 | `stayon` | the screen stays on for 70 s of steady use |
-| `workout` | start, profile, GPS, powerd restart, stop, summary |
+| `workout` | start, profile, GPS, live page after a wake, powerd restart, stop, summary |
 
 `workout` writes short workouts to the health database and prints their session
 IDs, so it only runs when named.
