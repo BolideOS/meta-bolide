@@ -20,7 +20,8 @@ DCONF="
 "
 TILES=/desktop/bolide/quickpanel
 # The settings the sections change. An empty saved value means "never set".
-KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $TILES/slider $TILES/enabled"
+WALLPAPER=/desktop/bolide/background-filename
+KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $WALLPAPER $TILES/slider $TILES/enabled"
 # snapshot DIR: everything the sections change.
 snapshot() {
     mkdir -p $1
@@ -173,17 +174,20 @@ t_launchers() {
 
 backlight() { cat /sys/class/leds/lcd-backlight/brightness 2>/dev/null || cat /sys/class/backlight/*/brightness; }
 pulldown() { soff; son 2; swipe 160 20 160 330 1.5; }
-# The tiles this section taps are put in known places, without Power off and
-# Restart. A loaded song would move them.
-t_quickpanel() {
-    user "busctl --user list" | grep -q '^org.bolideos.Music .*bolide-music' && { fail "close the music player first"; return; }
+# Puts the tiles in known places, without Power off and Restart. A loaded song
+# would move them.
+placetiles() {
+    user "busctl --user list" | grep -q '^org.bolideos.Music .*bolide-music' && { fail "close the music player first"; return 1; }
     order=; on=; c=
     for t in soundToggle airplaneModeToggle settingsButton bluetoothToggle wifiToggle hapticsToggle brightnessToggle lockButton; do
         order="$order$c<'$t'>"; on="$on$c'$t': <true>"; c=', '
     done
     for t in flashlightButton powerOffToggle rebootToggle musicButton; do on="$on, '$t': <false>"; done
     dset $TILES/slider "[$order]"; dset $TILES/enabled "{$on}"; sleep 1
-    [ "$(dget $TILES/slider) $(dget $TILES/enabled)" = "[$order] {$on}" ] || { fail "could not arrange the tiles"; return; }
+    [ "$(dget $TILES/slider) $(dget $TILES/enabled)" = "[$order] {$on}" ] || { fail "could not arrange the tiles"; return 1; }
+}
+t_quickpanel() {
+    placetiles || return
     pulldown
     a=$(dget /desktop/bolide/pre-mute-level); tap 70 122 1; b=$(dget /desktop/bolide/pre-mute-level)
     tap 70 122 1; c=$(dget /desktop/bolide/pre-mute-level)
@@ -198,6 +202,24 @@ t_quickpanel() {
     pulldown; swipe 260 170 60 170
     s=$(now); $G 160 122 160 122 60 & r=$!; waitpanel off >/dev/null; below "lock tile to dark" $(($(now) - s)) 1000; wait $r
     sleep 1; putkey $TILES/slider; putkey $TILES/enabled
+}
+
+# Settings pages that change something: only a deliberate tap may do it, and
+# it has to stick after the page is closed. The taps follow the menu's order.
+t_pickers() {
+    v=/desktop/bolide/last-volume; w="'file:///usr/share/bolide-shell/wallpapers/full/008-celestial-ascension.jpg'"
+    placetiles || return
+    restart_shell; pulldown; tap 260 122 2.5
+    tap 200 309 2; swipe 90 200 230 204 1.5; tap 200 258 2   # Glances, back, Sound
+    a=$(dget $v); x=90; y=260; b=$((a - 10)); [ $a -lt 10 ] && { x=260; y=90; b=$((a + 10)); }
+    # PulseAudio is still starting when the page closes.
+    tap $x 265; swipe 90 180 230 184; sleep 12; same "volume sticks after leaving Sound" $b "$(dget $v)"
+    son 1; tap 200 192 2; tap $y 265; swipe 90 180 230 184; sleep 12; same "volume put back" $a "$(dget $v)"
+    dset $WALLPAPER "$w"; son 1; tap 200 258 2
+    swipe 90 200 230 204; same "a swipe over the wallpapers picks none" "$w" "$(dget $WALLPAPER)"
+    tap 200 192 2; tap 240 200 2; same "a tap only previews a wallpaper" "$w" "$(dget $WALLPAPER)"
+    tap 240 325 1.5; [ "$(dget $WALLPAPER)" != "$w" ] && pass "Set applies it" || fail "Set did not change the wallpaper"
+    putkey $WALLPAPER; putkey $TILES/slider; putkey $TILES/enabled; swipe 70 200 230 204
 }
 
 t_screen() {
@@ -364,7 +386,7 @@ wbusy && ! ours && { echo "FAIL a workout is running"; exit 1; }
 [ ! -s $SAVED/keys ] || { echo "INFO putting back the settings of an earlier run"; finish; [ $fails -eq 0 ] || exit 1; }
 guard
 save; logstart
-[ $# -gt 0 ] || set -- services screen brightness settings launchers quickpanel swipepages apps stayon services
+[ $# -gt 0 ] || set -- services screen brightness settings launchers quickpanel pickers swipepages apps stayon services
 for t in "$@"; do echo "== $t"; t_$t; done
 same "brightness unchanged" "$(cat $SAVED/level)" "$(level)"
 finish; soff
