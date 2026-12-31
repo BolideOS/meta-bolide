@@ -198,6 +198,10 @@ t_brightness() {
         launchms asteroid-flashlight >/dev/null; sleep 2; m=$(level); swipe 5 180 260 180 2
         same "flashlight at $v is bright, then gives it back" "100 $v" "$m $(level)"
     done
+    # It holds the screen on while open, but not once it is closed.
+    launchms asteroid-flashlight >/dev/null; sleep 1; swipe 5 180 260 180 2
+    pcall RequestDisplayState b false >/dev/null &
+    below "screen-off right after the flashlight" $(waitpanel off 5000) 1000
     level 20 >/dev/null; soff; sleep 13; n=0
     while [ $n -lt 3 ]; do
         n=$((n + 1)); pcall RequestDisplayState b true >/dev/null; sleep 0.7
