@@ -21,7 +21,14 @@ Runs on a real watch over adb and prints one PASS or FAIL line per check.
 `workout` writes short workouts to the health database and prints their session
 IDs, so it only runs when named.
 
-The suite starts once the watch has been unused for 30 s (`IDLE` changes this).
-If somebody touches the screen or presses the button it stops at once and puts
-the settings back. The watch needs the English locale and the default 320x360
-screen.
+The suite starts once the watch has been unused for 130 s, so an app that was
+left open has expired anyway (`IDLE` changes this). It does not start while a
+workout is running.
+
+If somebody touches the screen or presses a button it stops at once and puts
+the settings back, including airplane mode, the pull-down's tiles and the
+workout it started. It then compares every setting with what it was before.
+Anything that could not be put back is named in a FAIL line and kept in
+`/tmp/watch-regress/saved`, and the next run tries again.
+
+The watch needs the English locale and the default 320x360 screen.

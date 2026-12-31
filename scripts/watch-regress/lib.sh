@@ -57,7 +57,8 @@ logstart() {
 }
 logstop() {
     [ -e $LOGDIR/regress-log.conf ] || return
-    rm -rf $LOGDIR; user "systemctl --user daemon-reload"
+    rm -f $LOGDIR/regress-log.conf; rmdir $LOGDIR 2>/dev/null
+    user "systemctl --user daemon-reload"
     [ "$1" = norestart ] || { user "systemctl --user restart bolide-shell"; rm -f /tmp/shell.err; }
 }
 log() { cat /tmp/shell.err; }
@@ -67,7 +68,7 @@ mark() { LOGMARK=$(log | wc -c); }
 since() { log | tail -c +$((LOGMARK + 1)) | tr -d '\000'; }
 panel() { since | grep '\[NAV\] panel' | tail -1 | sed 's/.*panel //' | tr -d '"'; }
 
-# Interrupts of the real touch panel and side button. Injected touches raise
+# Interrupts of the touch panel and the side button. Injected touches raise
 # none. /proc/interrupts skips sleeping CPUs; /proc/stat does not.
 TIRQ=$(awk -F: '/3-0024/{print $1+0}' /proc/interrupts)
 KIRQ=$(awk -F: '/gpio_key/{print $1+0}' /proc/interrupts)
@@ -84,22 +85,28 @@ waitidle() {
         r=$q
     done
 }
+# powerdup: wait until powerd answers, and the radio and display service it
+# offers only while the shell runs.
+powerdup() { local n; n=0; until pcall GetActiveProfile | grep -q '^s "' && busctl status com.nokia.mce >/dev/null 2>&1; do [ $n -lt 25 ] || return 1; sleep 1; n=$((n + 1)); done; }
+# tree PID SKIP: every process below PID, except SKIP and what is below that.
+tree() { local p; for p in $(pgrep -P $1); do [ $p = $2 ] || { tree $p $2; echo $p; }; done; }
 # guard: stop this script and put everything back as soon as somebody touches
-# the panel or presses the button, or when the link to the host is lost. Calls
+# the panel or presses a button, or when the link to the host is lost. Calls
 # finish(), which removes SAVED.
 guard() {
-    waitidle "$1"
     ( trap '' HUP PIPE
-      set -- $(real); t=$1; k=$2
+      me=$BASHPID
+      $G watch >/dev/null 2>&1 & w=$!
       while kill -0 $$ 2>/dev/null; do
-        sleep 0.5; set -- $(real)
-        if [ $2 -ne $k ] || [ $(($1 - t)) -gt 25 ]; then
-            kill -9 $$
-            echo "ABORTED: the watch is in use"
-            finish norestart
-            exit
-        fi
-        t=$1
+        sleep 0.3
+        kill -0 $w 2>/dev/null && continue
+        # Nothing the script started may go on changing settings.
+        kill -STOP $$; kill -9 $(tree $$ $me) $$ 2>/dev/null
+        echo "ABORTED: the watch is in use"
+        sleep 0.5; finish norestart
+        exit
       done
+      kill $w
+      sleep 1
       [ ! -e $SAVED ] || finish >/dev/null 2>&1 ) &
 }

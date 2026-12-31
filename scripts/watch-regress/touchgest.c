@@ -1,13 +1,18 @@
 /* Bench probe: inject a tap/swipe/long-press on the Beluga touchscreen.
  * usage: touchgest X1 Y1 X2 Y2 DURATION_MS [HOLD_END_MS]
+ *        touchgest watch     wait for a real finger or button, then exit
  * Coordinates are panel pixels (x 0-319, y 0-359). Equal start and end
  * points make a tap (short DURATION_MS) or a long press (long HOLD_END_MS). */
 #include <fcntl.h>
 #include <linux/input.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Marks our own touches, so that "watch" can tell them from a finger. */
+#define TRACKING_ID 88
 
 static int fd;
 
@@ -29,8 +34,42 @@ static void move(int x, int y)
     ev(EV_SYN, SYN_REPORT, 0);
 }
 
+static int watch(void)
+{
+    static const char *const nodes[] = {
+        "/dev/input/event0", "/dev/input/event1", "/dev/input/event2"
+    };
+    struct pollfd p[3];
+    struct input_event e;
+
+    for (int i = 0; i < 3; ++i) {
+        p[i].fd = open(nodes[i], O_RDONLY);
+        p[i].events = POLLIN;
+        if (p[i].fd < 0) { perror(nodes[i]); return 1; }
+    }
+    while (poll(p, 3, -1) > 0) {
+        for (int i = 0; i < 3; ++i) {
+            if (!p[i].revents)
+                continue;
+            if (read(p[i].fd, &e, sizeof(e)) != sizeof(e)) {
+                perror(nodes[i]);
+                return 1;
+            }
+            if (e.type == EV_KEY && e.code != BTN_TOUCH)
+                return 0;
+            if (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID
+                && e.value >= 0 && e.value != TRACKING_ID)
+                return 0;
+        }
+    }
+    perror("poll");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "watch"))
+        return watch();
     if (argc < 6) {
         fprintf(stderr, "usage: %s X1 Y1 X2 Y2 DURATION_MS [HOLD_END_MS]\n",
                 argv[0]);
@@ -45,7 +84,7 @@ int main(int argc, char **argv)
     if (fd < 0) { perror("open"); return 1; }
 
     ev(EV_ABS, ABS_MT_SLOT, 0);
-    ev(EV_ABS, ABS_MT_TRACKING_ID, 88);
+    ev(EV_ABS, ABS_MT_TRACKING_ID, TRACKING_ID);
     move(x1, y1);
     int steps = dur / 16 > 0 ? dur / 16 : 1;
     for (int i = 1; i <= steps; ++i) {

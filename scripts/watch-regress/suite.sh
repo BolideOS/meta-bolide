@@ -18,19 +18,30 @@ DCONF="
 /org/bolideos/calendar/week-start|1|0
 /org/bolideos/calendar/view-mode|'week'|'month'
 "
+TILES=/desktop/bolide/quickpanel
 # The settings the sections change. An empty saved value means "never set".
-KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level"
-save() {
-    mkdir -p $SAVED
-    pjson GetActiveProfile > $SAVED/profile
-    pjson GetBandSchedule > $SAVED/band
-    pjson GetHealthSettings > $SAVED/health
-    pjson GetWorkoutProfiles > $SAVED/workouts
-    pcall GetChargeLimitEnabled > $SAVED/limit-on
-    pcall GetChargeLimitPercent > $SAVED/limit
-    pcall GetDisplayTimeoutMs > $SAVED/timeout
-    level > $SAVED/level
-    for k in $KEYS; do echo "$k|$(dget $k)"; done > $SAVED/keys
+KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $TILES/slider $TILES/enabled"
+# snapshot DIR: everything the sections change.
+snapshot() {
+    mkdir -p $1
+    pjson GetActiveProfile > $1/profile
+    pjson GetProfiles | grep -o '"id":"[^"]*"' | cut -d'"' -f4 > $1/profiles
+    pjson GetBandSchedule | bandjson > $1/band
+    pjson GetHealthSettings > $1/health
+    pjson GetWorkoutProfiles > $1/workouts
+    pcall GetChargeLimitEnabled > $1/limit-on
+    pcall GetChargeLimitPercent > $1/limit
+    pcall GetDisplayTimeoutMs > $1/timeout
+    level > $1/level
+    echo $(($(radios) & 1)) > $1/radio-master
+    for k in $KEYS; do echo "$k|$(dget $k)"; done > $1/keys
+}
+save() { rm -rf $SAVED.new; snapshot $SAVED.new; mv $SAVED.new $SAVED; }
+# changed: the names of all settings that differ from what save() read.
+changed() {
+    rm -rf $D/now; snapshot $D/now
+    for f in $(ls $D/now); do [ $f = keys ] || cmp -s $SAVED/$f $D/now/$f || echo $f; done
+    diff $SAVED/keys $D/now/keys | sed -n 's/^[>+]\([^|]*\)|.*/\1/p'
 }
 mce() { m=$1; shift; dbus-send --system --print-reply=literal --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.$m string:/system/osso/dsm/display/display_brightness "$@"; }
 # level [PERCENT]: reads or sets the screen brightness.
@@ -41,27 +52,60 @@ putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf re
 # Puts back what save() read. Safe to call twice, and after an abort.
 restore() {
     [ -s $SAVED/keys ] || return
-    wactive && pcall StopWorkout >/dev/null
+    powerdup; stopours
     for k in $KEYS; do [ "$(dget $k)" = "$(saved $k)" ] || putkey $k; done
     [ "$(pjson GetActiveProfile)" = "$(cat $SAVED/profile)" ] || pcall SetActiveProfile s "$(cat $SAVED/profile)" >/dev/null
-    pcall SetBandSchedule s "$(bandjson $SAVED/band)" >/dev/null
+    pcall SetBandSchedule s "$(cat $SAVED/band)" >/dev/null
     pcall SetHealthSettings s "$(cat $SAVED/health)" >/dev/null
     pcall SetChargeLimitPercent $(cat $SAVED/limit) >/dev/null
     pcall SetChargeLimitEnabled $(cat $SAVED/limit-on) >/dev/null
     pcall SetDisplayTimeoutMs $(cat $SAVED/timeout) >/dev/null
     [ "$(level)" = "$(cat $SAVED/level)" ] || level $(cat $SAVED/level) >/dev/null
+    [ $(($(radios) & 1)) = "$(cat $SAVED/radio-master)" ] || radios $(cat $SAVED/radio-master) 1
     old=$(field yoga < $SAVED/workouts); [ -n "$old" ] && pcall SetWorkoutProfile ss yoga "$old" >/dev/null
-    for id in $(pjson GetProfiles | grep -o '"id":"[^"]*regress[^"]*"' | cut -d'"' -f4); do pcall DeleteProfile s "$id" >/dev/null; done
+    # Only copies this suite made, not one that was there before.
+    for id in $(pjson GetProfiles | grep -o '"id":"[^"]*regress[^"]*"' | cut -d'"' -f4); do
+        grep -qxF "$id" $SAVED/profiles || pcall DeleteProfile s "$id" >/dev/null
+    done
 }
-finish() { restore; logstop $1; rm -rf $SAVED; }
+# finish [norestart]: puts everything back and checks that it is. What could
+# not be put back stays in SAVED, and the next run tries again.
+finish() {
+    restore; left=$(changed)
+    [ -z "$left" ] || { sleep 3; restore; left=$(changed); }
+    logstop $1
+    if [ -z "$left" ]; then rm -rf $SAVED; else fail "not put back, the next run tries again:" $left; fi
+}
 wactive() { pjson GetWorkoutState | grep -q '^{"active":true'; }
 wbusy() { pjson GetWorkoutState | grep -qE '^\{"active":true|"status":"(starting|resuming|stopping)"'; }
+# ours: the running workout is the one t_workout started, not the wearer's.
+# Recent workouts come first in the state, so the last start time is its own.
+ours() {
+    [ -s $SAVED/workout ] || return
+    t=$(($(pjson GetWorkoutState | grep -o '"start_timestamp_ms":[0-9]*' | tail -1 | cut -d: -f2) - $(cat $SAVED/workout)))
+    [ $t -ge 0 ] && [ $t -lt 20000 ]
+}
+stopours() {
+    n=0; while wbusy && ! wactive && [ $n -lt 20 ]; do sleep 1; n=$((n + 1)); done
+    wactive && ours || return
+    pcall StopWorkout >/dev/null
+    n=0; while wbusy && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+}
+# bandjson: the settings in the schedule on stdin, without its status.
 bandjson() {
-    printf '{"enabled":%s,"heart_rate":%s,"bedtime_minute":%s,"wake_minute":%s,"min_battery_percent":%s}' \
-        $(field enabled <$1) $(field heart_rate <$1) $(field bedtime_minute <$1) $(field wake_minute <$1) $(field min_battery_percent <$1)
+    j=$(cat); c=
+    printf '{'; for k in enabled heart_rate bedtime_minute wake_minute min_battery_percent; do printf '%s"%s":%s' "$c" $k "$(echo "$j" | field $k)"; c=,; done; echo '}'
+}
+# radios [STATES MASK]: reads or changes the radio states; bit 0 is off in airplane mode.
+radios() {
+    if [ -n "$1" ]; then
+        busctl call com.nokia.mce /com/nokia/mce/request com.nokia.mce.request req_radio_states_change uu $1 $2 >/dev/null; sleep 2
+    else
+        dbus-send --system --print-reply=literal --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.get_radio_states | awk '{print $2}'
+    fi
 }
 
-restart_powerd() { local n; systemctl restart bolide-powerd; n=0; until pcall GetActiveProfile | grep -q '^s "' || [ $n -gt 20 ]; do sleep 1; n=$((n + 1)); done; sleep 4; }
+restart_powerd() { systemctl restart bolide-powerd; powerdup; sleep 4; }
 # systemd reopens the log without emptying it, so old lines would stay behind.
 restart_shell() { user "systemctl --user restart bolide-shell"; sleep 8; clearlog; }
 
@@ -75,11 +119,12 @@ t_services() {
 }
 
 t_settings() {
-    echo "$DCONF" | while IFS='|' read k a b; do
+    echo "$DCONF" > $D/dconf.new
+    while IFS='|' read k a b; do
         [ -n "$k" ] || continue
         v=$a; [ "$(dget $k)" = "$a" ] && v=$b
         dset $k "$v"; echo "$k|$v|$(dget $k)"
-    done > $D/dconf.set
+    done < $D/dconf.new > $D/dconf.set
     while IFS='|' read k v r; do same "set $k" "$v" "$r"; done < $D/dconf.set
 
     n=steps_only; [ "$(cat $SAVED/profile)" = $n ] && n=week
@@ -110,10 +155,7 @@ t_settings() {
     check_powerd "after restart"
     while IFS='|' read k v r; do same "after restart $k" "$v" "$(dget $k)"; done < $D/dconf.set
     restore; restart_shell
-    for k in $KEYS; do same "restored $k" "$(saved $k)" "$(dget $k)"; done
-    same "profile restored" "$(cat $SAVED/profile)" "$(pjson GetActiveProfile)"
-    same "band restored" "$(bandjson $SAVED/band)" "$(pjson GetBandSchedule > $D/band; bandjson $D/band)"
-    same "workout profiles restored" "$(cat $SAVED/workouts)" "$(pjson GetWorkoutProfiles)"
+    same "every setting is put back" "" "$(changed)"
 }
 
 t_launchers() {
@@ -130,9 +172,18 @@ t_launchers() {
 }
 
 backlight() { cat /sys/class/leds/lcd-backlight/brightness 2>/dev/null || cat /sys/class/backlight/*/brightness; }
-radios() { dbus-send --system --print-reply=literal --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.get_radio_states | awk '{print $2}'; }
 pulldown() { soff; son 2; swipe 160 20 160 330 1.5; }
+# The tiles this section taps are put in known places, without Power off and
+# Restart. A loaded song would move them.
 t_quickpanel() {
+    user "busctl --user list" | grep -q '^org.bolideos.Music .*bolide-music' && { fail "close the music player first"; return; }
+    order=; on=; c=
+    for t in soundToggle airplaneModeToggle settingsButton bluetoothToggle wifiToggle hapticsToggle brightnessToggle lockButton; do
+        order="$order$c<'$t'>"; on="$on$c'$t': <true>"; c=', '
+    done
+    for t in flashlightButton powerOffToggle rebootToggle musicButton; do on="$on, '$t': <false>"; done
+    dset $TILES/slider "[$order]"; dset $TILES/enabled "{$on}"; sleep 1
+    [ "$(dget $TILES/slider) $(dget $TILES/enabled)" = "[$order] {$on}" ] || { fail "could not arrange the tiles"; return; }
     pulldown
     a=$(dget /desktop/bolide/pre-mute-level); tap 70 122 1; b=$(dget /desktop/bolide/pre-mute-level)
     tap 70 122 1; c=$(dget /desktop/bolide/pre-mute-level)
@@ -146,7 +197,7 @@ t_quickpanel() {
     same "a darker level is dropped when the screen goes off" "$a" "$(backlight)"
     pulldown; swipe 260 170 60 170
     s=$(now); $G 160 122 160 122 60 & r=$!; waitpanel off >/dev/null; below "lock tile to dark" $(($(now) - s)) 1000; wait $r
-    sleep 1
+    sleep 1; putkey $TILES/slider; putkey $TILES/enabled
 }
 
 t_screen() {
@@ -283,6 +334,7 @@ t_livepage() {
 # Writes short workouts to the health database, so it only runs when asked for.
 t_workout() {
     for w in yoga outdoor_walk outdoor_run hike; do
+        date +%s%3N > $SAVED/workout
         s=$(now); pcall StartWorkout s $w >/dev/null; while ! wactive && [ $(($(now) - s)) -lt 16000 ]; do sleep 0.2; done
         below "start $w" $(($(now) - s)) 6000
         sleep 8; same "$w profile" "$(field $w < $SAVED/workouts)" "$(pjson GetActiveProfile)"
@@ -304,9 +356,13 @@ t_workout() {
 }
 
 cd $D
+: "${IDLE:=130}"
+waitidle $IDLE
+powerdup || { echo "FAIL powerd does not answer"; exit 1; }
+wbusy && ! ours && { echo "FAIL a workout is running"; exit 1; }
 # What a run that was cut off left behind.
-[ ! -s $SAVED/keys ] || { waitidle "${IDLE:-30}"; echo "INFO putting back the settings of an earlier run"; finish; }
-guard "${IDLE:-30}"
+[ ! -s $SAVED/keys ] || { echo "INFO putting back the settings of an earlier run"; finish; [ $fails -eq 0 ] || exit 1; }
+guard
 save; logstart
 [ $# -gt 0 ] || set -- services screen brightness settings launchers quickpanel swipepages apps stayon services
 for t in "$@"; do echo "== $t"; t_$t; done
