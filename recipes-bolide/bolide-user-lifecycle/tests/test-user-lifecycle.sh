@@ -896,6 +896,19 @@ fi
 assert_file "$TMP/user.state" active
 grep -q 'alarm:alarm-presenter' "$BOLIDE_USER_STATE_DIR/reason"
 
+# Being unable to write the stop marker is a failure, not a refusal.
+rm -f "$BOLIDE_USER_LEASE_DIR/alarm-test.lease"
+write_week_request
+chmod a-w "$TMP/var"
+status=0; sh "$CONTROLLER" consume-request 2>/dev/null || status=$?
+chmod u+w "$TMP/var"
+if [ "$status" -ne 1 ]; then
+    echo "missing stop marker was not reported (exit $status)" >&2
+    exit 1
+fi
+assert_file "$TMP/user.state" active
+grep -q 'crash marker unavailable' "$BOLIDE_USER_STATE_DIR/reason"
+
 # Malformed/unknown lease state is also a veto.
 cat > "$BOLIDE_USER_LEASE_DIR/alarm-test.lease" <<'EOF'
 version=1
@@ -1047,8 +1060,10 @@ rm -f "$BOLIDE_USER_LEASE_DIR/ui-cancel.lease" \
 echo compat > "$TMP/var/mode"
 write_week_request
 restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
-if TEST_CANCEL_AFTER_WARM=1 sh "$CONTROLLER" consume-request; then
-    echo "post-warm cancellation unexpectedly committed Week" >&2
+status=0
+TEST_CANCEL_AFTER_WARM=1 sh "$CONTROLLER" consume-request || status=$?
+if [ "$status" -ne 75 ]; then
+    echo "post-warm cancellation was not a veto (exit $status)" >&2
     exit 1
 fi
 assert_file "$TMP/user.state" active
@@ -1071,9 +1086,11 @@ rm -f "$BOLIDE_USER_LEASE_DIR/ui-after-warm.lease" \
 echo compat > "$TMP/var/mode"
 write_week_request
 restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
-if TEST_DISPLAY_ON_AFTER_WARM=1 TEST_DISPLAY_REQUEST_FAIL=1 \
-    sh "$CONTROLLER" consume-request; then
-    echo "display-on during warm unexpectedly committed Week" >&2
+status=0
+TEST_DISPLAY_ON_AFTER_WARM=1 TEST_DISPLAY_REQUEST_FAIL=1 \
+    sh "$CONTROLLER" consume-request || status=$?
+if [ "$status" -ne 75 ]; then
+    echo "a woken display was not a veto (exit $status)" >&2
     exit 1
 fi
 assert_file "$TMP/user.state" active
