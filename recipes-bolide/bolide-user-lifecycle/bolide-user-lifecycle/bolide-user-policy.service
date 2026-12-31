@@ -7,4 +7,5 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/bolide-user-lifecyclectl consume-request
+SuccessExitStatus=75
 TimeoutStartSec=480

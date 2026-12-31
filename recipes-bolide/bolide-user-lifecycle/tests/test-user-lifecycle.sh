@@ -887,8 +887,10 @@ active=1
 expires_unix=1700000100
 EOF
 write_week_request
-if sh "$CONTROLLER" consume-request; then
-    echo "active alarm lease was not a veto" >&2
+# A refusal is a normal answer: 75, which the unit counts as success.
+status=0; sh "$CONTROLLER" consume-request || status=$?
+if [ "$status" -ne 75 ]; then
+    echo "active alarm lease was not a veto (exit $status)" >&2
     exit 1
 fi
 assert_file "$TMP/user.state" active
@@ -926,8 +928,9 @@ grep -q restart-user "$TMP/systemctl.log"
 rm -f "$BOLIDE_USER_LEASE_DIR/alarm-test.lease"
 echo active > "$TMP/user.state"
 write_week_request
-if TEST_START_FAIL=1 sh "$CONTROLLER" consume-request; then
-    echo "failed warm user session unexpectedly succeeded" >&2
+status=0; TEST_START_FAIL=1 sh "$CONTROLLER" consume-request || status=$?
+if [ "$status" -ne 1 ]; then
+    echo "failed warm user session was not reported (exit $status)" >&2
     exit 1
 fi
 assert_file "$TMP/linger.state" yes
@@ -967,8 +970,9 @@ kind=alarm
 active=1
 expires_unix=1700000100
 EOF
-if wait "$consumer_pid"; then
-    echo "producer cancellation did not veto the stop" >&2
+status=0; wait "$consumer_pid" || status=$?
+if [ "$status" -ne 75 ]; then
+    echo "producer cancellation did not veto the stop (exit $status)" >&2
     exit 1
 fi
 new_stop_count=$(grep -c '^stop-user$' "$TMP/systemctl.log" || true)

@@ -1376,6 +1376,13 @@ consume_request()
         else
             target="$STATE_DIR/last-rejected.request"
             mv "$processing" "$target"
+            # Refusing or cancelling while the user session is intact is the
+            # normal answer when the watch is in use; the unit counts 75 as
+            # success, so only real failures show up as failed.
+            case "$(cat "$STATE_DIR/reason" 2>/dev/null)" in
+                *"user UI unavailable"*) return 1 ;;
+                "week request rejected: "*|"week request cancelled: "*|"week transaction cancelled after stop: "*) return 75 ;;
+            esac
             return 1
         fi
     else
