@@ -36,6 +36,7 @@ son() { pcall RequestDisplayState b true >/dev/null; sleep "${1:-1.5}"; }
 soff() { pcall RequestDisplayState b false >/dev/null; waitpanel off >/dev/null; sleep 0.5; }
 tap() { $G $1 $2 $1 $2 60; sleep "${3:-0.4}"; }
 swipe() { $G $1 $2 $3 $4 220; sleep "${5:-1.2}"; }
+hold() { $G $1 $2 $1 $2 1300; sleep "${3:-1.5}"; }
 
 # shot NAME: a screenshot in /tmp/regress-NAME.png; the shell writes it, not root.
 shot() {

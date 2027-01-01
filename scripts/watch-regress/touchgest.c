@@ -85,6 +85,10 @@ int main(int argc, char **argv)
 
     ev(EV_ABS, ABS_MT_SLOT, 0);
     ev(EV_ABS, ABS_MT_TRACKING_ID, TRACKING_ID);
+    /* The kernel drops a position equal to the last touch, and a shell started
+     * since then has never seen it: always send a different one first. */
+    ev(EV_ABS, ABS_MT_POSITION_X, x1 + 1);
+    ev(EV_ABS, ABS_MT_POSITION_Y, y1 + 1);
     move(x1, y1);
     int steps = dur / 16 > 0 ? dur / 16 : 1;
     for (int i = 1; i <= steps; ++i) {

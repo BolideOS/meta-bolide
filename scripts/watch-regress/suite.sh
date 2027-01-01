@@ -22,6 +22,9 @@ TILES=/desktop/bolide/quickpanel
 # The settings the sections change. An empty saved value means "never set".
 WALLPAPER=/desktop/bolide/background-filename
 FACE=/desktop/bolide/watchface
+PICTURES=/usr/share/bolide-shell/wallpapers
+# A copy of a wallpaper to delete. Its name puts it in front of the original.
+COPY=008-celestial-aregress.jpg
 KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $FACE $WALLPAPER $TILES/slider $TILES/enabled"
 # snapshot DIR: everything the sections change.
 snapshot() {
@@ -72,7 +75,7 @@ putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf re
 # Puts back what save() read. Safe to call twice, and after an abort.
 restore() {
     [ -s $SAVED/keys ] || return
-    powerdup; stopours
+    powerdup; stopours; rm -f $PICTURES/*/$COPY
     # The stored volume only mirrors the level PulseAudio keeps.
     [ ! -s $SAVED/volume ] || { volume $(cat $SAVED/volume) && rm $SAVED/volume; }
     for k in $KEYS; do [ "$(dget $k)" = "$(saved $k)" ] || putkey $k; done
@@ -256,7 +259,15 @@ t_pickers() {
     # The page opens with the wallpaper in use on the right; tap the one next to it.
     page wallpaper; tap 80 200 2; same "a tap only previews a wallpaper" "$w" "$(dget $WALLPAPER)"
     tap 240 325 1.5; [ "$(dget $WALLPAPER)" != "$w" ] && pass "Set applies it" || fail "Set did not change the wallpaper"
-    putkey $WALLPAPER; swipe 70 200 230 204
+    # Holding one asks first. The copy takes the place of the original.
+    for d in $PICTURES/*/; do cp $d/008-celestial-ascension.jpg $d/$COPY; done
+    w="'file://$PICTURES/full/$COPY'"; dset $WALLPAPER "$w"; page wallpaper
+    hold 240 200; same "holding a wallpaper deletes nothing yet" 1 "$(ls $PICTURES/full/$COPY | wc -l)"
+    tap 80 325 1.5; same "Cancel keeps the wallpaper" "1 $w" "$(ls $PICTURES/full/$COPY | wc -l) $(dget $WALLPAPER)"
+    hold 240 200; tap 240 325 2; same "Delete removes the picture and its previews" "" "$(ls $PICTURES/*/$COPY 2>/dev/null)"
+    [ "$(dget $WALLPAPER)" != "$w" ] && pass "another wallpaper takes its place" || fail "the deleted wallpaper is still in use"
+    # Back to the menu, then to the face.
+    putkey $WALLPAPER; swipe 70 200 230 204; swipe 70 200 230 204
 }
 
 t_screen() {

@@ -14,7 +14,7 @@ Runs on a real watch over adb and prints one PASS or FAIL line per check.
 | `faces` | every watch face draws something on black and logs no error |
 | `brightness` | no value can make the screen unreadable, flashlight gives the level back, three wakes brighten a dim screen |
 | `quickpanel` | mute, airplane mode, brightness page, lock tile |
-| `pickers` | a new volume survives leaving the Sound page at once; a swipe or a tap over the wallpapers changes nothing, Set does |
+| `pickers` | a new volume survives leaving the Sound page at once; a swipe or a tap over the wallpapers changes nothing, Set does; holding one deletes it, but only after Delete |
 | `swipepages` | the pages left and right of the watch face for each arrangement |
 | `apps` | cold and warm start of every installed app against 600 ms; an open app runs at normal priority and uses no CPU while idle |
 | `stayon` | the screen stays on for 70 s of steady use |
