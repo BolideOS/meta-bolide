@@ -14,6 +14,7 @@ GETPROP_BIN=${BOLIDE_GETPROP_BIN:-}
 SETPROP_BIN=${BOLIDE_SETPROP_BIN:-}
 MODPROBE_BIN=${BOLIDE_MODPROBE_BIN:-/sbin/modprobe}
 RMMOD_BIN=${BOLIDE_RMMOD_BIN:-/sbin/rmmod}
+BT_ADDRESS_BIN=${BOLIDE_BT_ADDRESS_BIN:-/usr/libexec/bolide-bt-address}
 SYS_MODULE_ROOT=${BOLIDE_SYS_MODULE_ROOT:-/sys/module}
 PLATFORM_DRIVERS_ROOT=${BOLIDE_PLATFORM_DRIVERS_ROOT:-/sys/bus/platform/drivers}
 MSM_SUBSYS_ROOT=${BOLIDE_MSM_SUBSYS_ROOT:-/sys/bus/msm_subsys/devices}
@@ -1302,6 +1303,11 @@ hardware_start()
                 fail_state "$state_name" bt-vendor-setup-failed
                 return 1
             fi
+            # Bluetooth works without a fixed address, only pairings suffer.
+            BOLIDE_GETPROP_BIN=$(find_property_tool getprop) \
+                BOLIDE_SETPROP_BIN=$(find_property_tool setprop) \
+                "$BT_ADDRESS_BIN" ||
+                log_event warning bluetooth address-not-fixed
             if ! android_start "$BOLIDE_BT_HAL_SERVICE"; then
                 bluetooth_start_rollback
                 fail_state "$state_name" bt-hal-start-failed

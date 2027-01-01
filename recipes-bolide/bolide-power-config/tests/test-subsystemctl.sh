@@ -47,6 +47,7 @@ export BOLIDE_USER_SERVICE_ENV="unix:path=$TMP/run/user/1000/bus"
 export BOLIDE_ANDROID_RESULT_DIR="$TMP/android"
 export BOLIDE_GETPROP_BIN="$TMP/getprop"
 export BOLIDE_SETPROP_BIN="$TMP/setprop"
+export BOLIDE_BT_ADDRESS_BIN="$TMP/bt-address"
 export BOLIDE_SYSTEMCTL_BIN="$TMP/systemctl"
 export BOLIDE_BUSCTL_BIN="$TMP/busctl"
 export BOLIDE_LOGGER_BIN=/bin/true
@@ -154,6 +155,14 @@ else
         [ "${TEST_KEEP_MODEM_OFFLINING:-0}" -ne 1 ]; then
         printf 'OFFLINE\n' > "$BOLIDE_MSM_SUBSYS_ROOT/subsys8/state"
     fi
+fi
+EOF
+
+cat > "$BOLIDE_BT_ADDRESS_BIN" <<'EOF'
+#!/bin/sh
+[ -x "$BOLIDE_GETPROP_BIN" ] && [ -x "$BOLIDE_SETPROP_BIN" ] || exit 1
+if [ ! -e "$TEST_ROOT/init.vendor.bluetooth-1-0.running" ]; then
+    echo before-hal > "$TEST_ROOT/bt-address.log"
 fi
 EOF
 
@@ -408,6 +417,7 @@ EOF
 chmod +x \
     "$BOLIDE_GETPROP_BIN" \
     "$BOLIDE_SETPROP_BIN" \
+    "$BOLIDE_BT_ADDRESS_BIN" \
     "$BOLIDE_SYSTEMCTL_BIN" \
     "$BOLIDE_BUSCTL_BIN" \
     "$BOLIDE_MODPROBE_BIN" \
@@ -465,7 +475,9 @@ assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 0
 unset TEST_BT_CONFIG_RESULT
 
 # Hardware start must consume completed markers and validate the long-running HAL.
+# The address is settled while the HAL is still down.
 sh "$CONTROLLER" hardware-start bluetooth
+assert_file "$TMP/bt-address.log" before-hal
 : > "$TMP/system-unit.bolide-hardware@bluetooth.service.active"
 assert_file "$BOLIDE_SUBSYSTEM_STATE_DIR/hardware-bluetooth.state" active
 assert_file "$BOLIDE_WCNSS_PIL_CONTROL" 1
