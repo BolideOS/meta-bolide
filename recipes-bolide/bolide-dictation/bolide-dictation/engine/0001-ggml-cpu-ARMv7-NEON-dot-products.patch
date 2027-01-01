@@ -1,0 +1,82 @@
+ggml-cpu: q8_0 and q4_K dot products for ARMv7 NEON
+
+Cores such as the Cortex-A7 have NEON but no dot-product instruction, and ran
+the AArch64-style loops, which widen every product to 32 bits. Adding several
+products in 16-bit lanes first is twice as fast and gives the same sums.
+
+Upstream-Status: Pending
+---
+diff --git a/ggml/src/ggml-cpu/arch/arm/quants.c b/ggml/src/ggml-cpu/arch/arm/quants.c
+index 4df806c..9307a45 100644
+--- a/ggml/src/ggml-cpu/arch/arm/quants.c
++++ b/ggml/src/ggml-cpu/arch/arm/quants.c
+@@ -1582,6 +1582,20 @@ void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
+             assert(false && "Unsupported vector length");
+             break;
+     }
++#elif defined(__ARM_NEON) && !defined(__aarch64__) && !defined(__ARM_FEATURE_DOTPROD)
++    // ARMv7: two products of +-127 fit a 16-bit lane, so widen once per 16 values
++    float32x4_t sumv = vdupq_n_f32(0.0f);
++    for (; ib < nb; ++ib) {
++        const int8_t * GGML_RESTRICT a = x[ib].qs; const int8_t * GGML_RESTRICT b = y[ib].qs;
++        __builtin_prefetch(a + 320);
++        const int8x16_t a0 = vld1q_s8(a), a1 = vld1q_s8(a + 16), b0 = vld1q_s8(b), b1 = vld1q_s8(b + 16);
++        int16x8_t p = vmull_s8(vget_low_s8(a0), vget_low_s8(b0));
++        p = vmlal_s8(p, vget_high_s8(a0), vget_high_s8(b0));
++        int16x8_t q = vmull_s8(vget_low_s8(a1), vget_low_s8(b1));
++        q = vmlal_s8(q, vget_high_s8(a1), vget_high_s8(b1));
++        sumv = vmlaq_n_f32(sumv, vcvtq_f32_s32(vpadalq_s16(vpaddlq_s16(p), q)), GGML_CPU_FP16_TO_FP32(x[ib].d)*GGML_CPU_FP16_TO_FP32(y[ib].d));
++    }
++    sumf = vaddvq_f32(sumv);
+ #elif defined(__ARM_NEON)
+     float32x4_t sumv0 = vdupq_n_f32(0.0f);
+     float32x4_t sumv1 = vdupq_n_f32(0.0f);
+@@ -3021,6 +3035,48 @@ void ggml_vec_dot_q4_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
+         }
+     }
+     *s = sumf;
++#elif defined(__ARM_NEON) && !defined(__aarch64__) && !defined(__ARM_FEATURE_DOTPROD)
++    // ARMv7: 4-bit x 8-bit products leave room for four per 16-bit lane, so widen once per 32 values
++    const uint8x16_t m4b = vdupq_n_u8(0xf);
++    float sumf = 0;
++    for (int i = 0; i < nb; ++i) {
++        const float d = y[i].d * GGML_CPU_FP16_TO_FP32(x[i].d);
++        const float dmin = y[i].d * GGML_CPU_FP16_TO_FP32(x[i].dmin);
++        memcpy(utmp, x[i].scales, 12);
++        const uint32_t m0 = utmp[1] & kmask1;
++        const uint32_t m1 = ((utmp[2] >> 4) & kmask2) | (((utmp[1] >> 6) & kmask3) << 4);
++        utmp[1] = (utmp[2] & kmask2) | (((utmp[0] >> 6) & kmask3) << 4);
++        utmp[0] &= kmask1;
++        const int16x8_t q8sums = vpaddq_s16(vld1q_s16(y[i].bsums), vld1q_s16(y[i].bsums + 8));
++        const int16x8_t mins = vreinterpretq_s16_u16(vmovl_u8(vcreate_u8((uint64_t) m0 | ((uint64_t) m1 << 32))));
++        const int32x4_t prod = vmlal_s16(vmull_s16(vget_low_s16(q8sums), vget_low_s16(mins)), vget_high_s16(q8sums), vget_high_s16(mins));
++        const uint8_t * scales = (const uint8_t *)utmp;
++        const uint8_t * GGML_RESTRICT q4 = x[i].qs;
++        const int8_t  * GGML_RESTRICT q8 = y[i].qs;
++        int32x4_t sum = vdupq_n_s32(0);
++        for (int j = 0; j < QK_K/64; ++j) {
++            __builtin_prefetch(q4 + 320);
++            const uint8x16_t b0 = vld1q_u8(q4); const uint8x16_t b1 = vld1q_u8(q4 + 16); q4 += 32;
++            int8x16_t a0 = vld1q_s8(q8); int8x16_t a1 = vld1q_s8(q8 + 16);
++            int8x16_t w0 = vreinterpretq_s8_u8(vandq_u8(b0, m4b)); int8x16_t w1 = vreinterpretq_s8_u8(vandq_u8(b1, m4b));
++            int16x8_t p = vmull_s8(vget_low_s8(w0), vget_low_s8(a0));
++            p = vmlal_s8(p, vget_high_s8(w0), vget_high_s8(a0));
++            p = vmlal_s8(p, vget_low_s8(w1), vget_low_s8(a1));
++            p = vmlal_s8(p, vget_high_s8(w1), vget_high_s8(a1));
++            int16x4_t sc = vdup_n_s16(scales[2*j]);
++            sum = vmlal_s16(sum, vget_low_s16(p), sc); sum = vmlal_s16(sum, vget_high_s16(p), sc);
++            a0 = vld1q_s8(q8 + 32); a1 = vld1q_s8(q8 + 48); q8 += 64;
++            w0 = vreinterpretq_s8_u8(vshrq_n_u8(b0, 4)); w1 = vreinterpretq_s8_u8(vshrq_n_u8(b1, 4));
++            p = vmull_s8(vget_low_s8(w0), vget_low_s8(a0));
++            p = vmlal_s8(p, vget_high_s8(w0), vget_high_s8(a0));
++            p = vmlal_s8(p, vget_low_s8(w1), vget_low_s8(a1));
++            p = vmlal_s8(p, vget_high_s8(w1), vget_high_s8(a1));
++            sc = vdup_n_s16(scales[2*j + 1]);
++            sum = vmlal_s16(sum, vget_low_s16(p), sc); sum = vmlal_s16(sum, vget_high_s16(p), sc);
++        }
++        sumf += d * vaddvq_s32(sum) - dmin * vaddvq_s32(prod);
++    }
++    *s = sumf;
+ #elif defined __ARM_NEON
+     const uint8x16_t m4b = vdupq_n_u8(0xf);
+     const int32x4_t mzero = vdupq_n_s32(0);

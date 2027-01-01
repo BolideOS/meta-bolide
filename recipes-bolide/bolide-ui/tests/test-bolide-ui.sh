@@ -7,7 +7,8 @@ LAYER_ROOT=$(cd "$BASE/../.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bolide-ui.XXXXXX")
 trap 'find "$TMP" -depth -delete' EXIT
 
-mkdir -p "$TMP/qml/org/bolide/ui"
+mkdir -p "$TMP/qml/org/bolide/ui" "$TMP/qml/org/bolide/dictation"
+cp "$BASE/tests/mock-dictation/Dictation.qml" "$TMP/qml/org/bolide/dictation/"
 # Only what the package installs, so a file missing in the recipe fails here.
 for file in $(sed -n 's|^ *file://\([^ ]*\).*|\1|p' "$BASE/bolide-ui_1.0.bb"); do
     cp "$BASE/files/$file" "$TMP/qml/org/bolide/ui/"
@@ -25,7 +26,8 @@ grep -Fq 'key: "/desktop/bolide/background-filename"' \
     "$BASE/files/WallpaperBackdrop.qml"
 # The soft look must never need a blur shader or an offscreen pass.
 ! grep -Eq 'ShaderEffect|FastBlur|GaussianBlur|MultiEffect|layer\.enabled' \
-    "$BASE/files/WallpaperBackdrop.qml" "$BASE/files/Keyboard.qml"
+    "$BASE/files/WallpaperBackdrop.qml" "$BASE/files/Keyboard.qml" \
+    "$BASE/files/KeyboardVoice.qml"
 grep -Fq '${libdir}/qml/org/bolide/ui/' "$BASE/bolide-ui_1.0.bb"
 grep -Fq '/usr/lib/qml/org/bolide/ui' "$BASE/bolide-ui_1.0.bb"
 grep -Fq 'nemo-qml-plugin-configuration' "$BASE/bolide-ui_1.0.bb"
@@ -45,7 +47,7 @@ command -v qmltestrunner >/dev/null 2>&1 ||
 # mock-qml also serves the tests of the apps, which bring their own
 # org.asteroid.utils; the one in mock-utils is only for here.
 for test in tst_ui_scale tst_wallpaper_backdrop tst_keyboard; do
-    QT_QPA_PLATFORM=offscreen \
+    QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
     QML2_IMPORT_PATH="$TMP/qml:$BASE/tests/mock-qml:$BASE/tests/mock-utils" \
         qmltestrunner -input "$BASE/tests/$test.qml"
 done

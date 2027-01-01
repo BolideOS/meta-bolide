@@ -2,4 +2,5 @@ module org.bolide.ui
 singleton UiScale 1.0 UiScale.qml
 singleton KeyboardState 1.0 KeyboardState.qml
 Keyboard 1.0 Keyboard.qml
+internal KeyboardVoice KeyboardVoice.qml
 WallpaperBackdrop 1.0 WallpaperBackdrop.qml

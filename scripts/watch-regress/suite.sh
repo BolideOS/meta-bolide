@@ -143,6 +143,20 @@ t_services() {
     same "sensor backend" true "$(echo "$x" | field backend_ready)"
     same "no pending sensor changes" "[]" "$(echo "$x" | grep -o '"pending_sensor_states":\[[^]]*\]' | cut -d: -f2-)"
     same "display fault" "" "$(pjson GetDisplayState | field fault)"
+    # The shell has an import path of its own.
+    x=; for m in /usr/lib/qml/org/bolide/*; do [ -e /usr/lib/qt5/qml/org/bolide/${m##*/} ] || x="$x ${m##*/}"; done
+    same "the shell finds every shared module" "" "$x"
+}
+
+# Listens without a word being said, then checks that nothing stays behind.
+t_dictation() {
+    [ -e /usr/bin/bolide-dictation-service ] || return
+    same "dictation starts" "boolean true" "$(user "dbus-send --print-reply=literal --dest=org.bolideos.Dictation /org/bolideos/Dictation org.bolideos.Dictation.Start" | xargs)"
+    sleep 2
+    n=0; while pidof bolide-dictation-service >/dev/null && [ $n -lt 20 ]; do sleep 1; n=$((n + 1)); done
+    below "dictation is gone after its caller left" $n 15 s
+    n=0; while pidof pulseaudio >/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+    below "sound is off again" $n 25 s
 }
 
 t_settings() {
@@ -451,7 +465,7 @@ wbusy && ! ours && { echo "FAIL a workout is running"; exit 1; }
 [ ! -s $SAVED/keys ] || { echo "INFO putting back the settings of an earlier run"; finish; [ $fails -eq 0 ] || exit 1; }
 guard
 save; logstart
-[ $# -gt 0 ] || set -- services screen brightness settings launchers faces quickpanel pickers swipepages apps stayon services
+[ $# -gt 0 ] || set -- services screen brightness settings launchers faces quickpanel pickers swipepages apps stayon dictation services
 for t in "$@"; do echo "== $t"; t_$t; done
 same "brightness unchanged" "$(cat $SAVED/level)" "$(level)"
 finish; soff

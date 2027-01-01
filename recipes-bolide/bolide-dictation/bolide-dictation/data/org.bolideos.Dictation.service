@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.bolideos.Dictation
+Exec=/bin/false
+SystemdService=bolide-dictation.service

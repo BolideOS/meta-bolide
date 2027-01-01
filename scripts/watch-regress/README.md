@@ -7,7 +7,8 @@ Runs on a real watch over adb and prints one PASS or FAIL line per check.
 
 | Section | Checks |
 |---|---|
-| `services` | powerd, SensorFW, shell and app booster run; no pending sensor or display faults |
+| `services` | powerd, SensorFW, shell and app booster run; no pending sensor or display faults; the shell finds every shared QML module |
+| `dictation` | speech to text starts, and quits with the sound switched off once its caller has gone |
 | `screen` | slowest of 12 wakes and screen-offs, and of 8 in quick succession, touch right after a wake, inactivity blank, no stuck-on screen after an app held it |
 | `settings` | settings are accepted, survive a restart of powerd and the shell, and can be put back |
 | `launchers` | every launcher opens and returns to the watch face, also after scrolling |

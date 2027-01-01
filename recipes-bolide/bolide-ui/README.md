@@ -52,6 +52,11 @@ Loader {
 // typing.active = true; typing.item.begin("the text so far")
 ```
 
+With `bolide-dictation` installed, `text` and `search` get a microphone key
+between Space and 123. It opens `KeyboardVoice` over the keys, listens to one
+phrase and types it at the caret; in a search it replaces the text. Without the
+package the key is not there. The caller has nothing to do for it.
+
 - Inside a `LayerStack` page, give the Loader a parent above the stack. The
   stack takes the touches along its left edge for the back swipe.
 - Ending the Loader also ends the running handler, so make it the last thing

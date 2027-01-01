@@ -21,6 +21,10 @@ import org.bolide.ui 1.0
 // A key is typed when the finger lifts, so a slip is corrected by sliding to
 // the right key first. The finger hides the key, which is therefore shown in a
 // bubble above it. Nothing runs while no finger is down.
+//
+// With bolide-dictation installed, sentences and searches can be spoken: the
+// microphone key covers the keys with a KeyboardVoice until the phrase is
+// written down.
 Rectangle {
     id: board
 
@@ -71,7 +75,8 @@ Rectangle {
     signal chosen(int index)
 
     readonly property bool offers: mode === "text" || mode === "search"
-    readonly property var layout: build(width, height, mode, keysPage, round)
+    readonly property bool dictates: offers && KeyboardState.dictation() !== null
+    readonly property var layout: build(width, height, mode, keysPage, round, dictates)
     readonly property var keys: layout.keys
     readonly property var chips: offered(mode, text, cursor, choices, phrases)
 
@@ -92,11 +97,14 @@ Rectangle {
             KeyboardState.board = board
         else if (KeyboardState.board === board)
             KeyboardState.board = null
+        if (!visible)
+            voice.active = false
     }
 
     // Starts a new line of text.
     function begin(initial) {
         release()
+        voice.active = false
         keysPage = 0
         text = initial || ""
         cursor = text.length
@@ -157,7 +165,40 @@ Rectangle {
             touch.shiftedAt = now
         } else if (key.kind === "page") {
             keysPage = key.page
+        } else if (key.kind === "voice") {
+            voice.active = true
         }
+    }
+
+    // Puts a spoken phrase, which comes as a sentence, where the caret is.
+    function say(phrase) {
+        phrase = phrase.trim()
+        if (mode === "search") {
+            text = phrase.replace(/[.,?!]+$/, "")
+            cursor = text.length
+            autoShift()
+            return
+        }
+        var before = text.slice(0, cursor)
+        // One sentence is most often a title.
+        if (!/[.?!]/.test(before + phrase.slice(0, -1)))
+            phrase = phrase.replace(/\.$/, "")
+        if (!/(^|[.?!])\s*$/.test(before) && words.item) {
+            phrase = phrase.replace(/^[A-Za-z']+/, function(word) {
+                return words.item.written(word.toLowerCase()) || word
+            })
+        }
+        var after = text.slice(cursor)
+        var more = after === "" || /^[A-Za-z0-9]/.test(after)
+        insert((/\S$/.test(before) ? " " : "") + phrase + (more ? " " : ""))
+        spaced = more
+    }
+
+    function back() {
+        if (voice.active)
+            voice.active = false
+        else
+            cancelled()
     }
 
     function shown(key) {
@@ -220,7 +261,7 @@ Rectangle {
 
     // ---- Where everything is -------------------------------------------
 
-    function rows(mode, page) {
+    function rows(mode, page, dictates) {
         function chars(labels) {
             return labels.split("").map(function(c) {
                 return { kind: "char", id: c, label: c, units: 1 }
@@ -229,19 +270,23 @@ Rectangle {
         if (mode === "digits")
             return [chars("123"), chars("456"), chars("789"), chars("0")]
         var texts = page === 0 ? letterRows : page === 1 ? digitRows : symbolRows
-        return texts.map(chars).concat([[
+        var last = [
             page === 0 ? { kind: "shift", id: "shift", label: "", units: 1 }
                 : { kind: "page", id: "more", units: 1,
                     label: page === 1 ? "#+=" : "123", page: 3 - page },
-            { kind: "space", id: "space", label: "SPACE", units: 2.6 },
+            { kind: "space", id: "space", label: "SPACE",
+              units: dictates ? 2 : 2.6 },
             { kind: "page", id: "page", label: page ? "ABC" : "123",
               page: page ? 0 : 1, units: 1 }
-        ]])
+        ]
+        if (dictates)
+            last.splice(2, 0, { kind: "voice", id: "voice", label: "", units: 1 })
+        return texts.map(chars).concat([last])
     }
 
     // All parts from the size of the screen alone. The touched cells of the
     // keys leave no gap and reach the edges; `middle` is where a key is drawn.
-    function build(w, h, mode, page, round) {
+    function build(w, h, mode, page, round, dictates) {
         var none = { x: 0, y: 0, w: 10, h: 10 }
         var out = { bar: none, line: none, back: none, offers: null,
                     keys: [], keysTop: h, font: 10 }
@@ -280,7 +325,7 @@ Rectangle {
         out.back = { x: out.line.x + out.line.w - Math.round(w * 0.17), y: out.line.y,
                      w: Math.round(w * 0.17), h: out.line.h }
 
-        var specs = rows(mode, page)
+        var specs = rows(mode, page, dictates)
         var pitch = 0
         for (var r = 0; r < specs.length; ++r) {
             var box = part(r < 3 || mode === "digits" ? 1.24 : 1.18)
@@ -325,6 +370,8 @@ Rectangle {
 
     // The part of the keyboard at a point, as [part, index].
     function partAt(x, y) {
+        if (voice.active)
+            return [x < width / 2 && y < layout.line.y ? "cancel" : "voice", 0]
         if (y >= layout.keysTop)
             return ["key", keyAt(x, y)]
         if (layout.offers && y >= layout.offers.y) {
@@ -362,6 +409,7 @@ Rectangle {
             text: modelData.text
             color: !done ? board.textColor
                 : board.canAccept ? board.accent : board.dimColor
+            visible: !done || !voice.active
             opacity: board.pressedPart === modelData.part
                 || (done && !board.canAccept) ? 0.5 : 1
             font.family: board.fontFamily
@@ -424,6 +472,7 @@ Rectangle {
     }
 
     Image {
+        visible: !voice.active
         anchors.centerIn: backPlace
         width: Math.round(board.layout.back.h * 0.66)
         height: width
@@ -539,13 +588,15 @@ Rectangle {
                 font.pixelSize: board.layout.font * (parent.wide ? 0.72 : 1)
             }
             Image {
-                visible: modelData.kind === "shift"
+                visible: modelData.kind === "shift" || modelData.kind === "voice"
                 width: Math.round(board.layout.font * 1.05)
                 height: width
                 sourceSize: Qt.size(width, height)
                 x: modelData.middle - modelData.x - width / 2
                 y: modelData.centre - modelData.y - height / 2
-                source: !visible ? "" : board.shift === 2 ? "keyboard-shift-lock.svg"
+                source: !visible ? ""
+                    : modelData.kind === "voice" ? "keyboard-microphone.svg"
+                    : board.shift === 2 ? "keyboard-shift-lock.svg"
                     : board.shift ? "keyboard-shift-on.svg" : "keyboard-shift.svg"
             }
         }
@@ -574,6 +625,23 @@ Rectangle {
             font.family: board.fontFamily
             font.pixelSize: bubble.height * 0.72
         }
+    }
+
+    Loader {
+        id: voice
+        y: board.layout.line.y + board.layout.line.h
+        width: board.width
+        height: board.height - y
+        active: false
+        sourceComponent: KeyboardVoice { keyboard: board }
+    }
+    Connections {
+        target: voice.item
+        function onSaid(phrase) {
+            board.say(phrase)
+            voice.active = false
+        }
+        function onClosed() { voice.active = false }
     }
 
     // ---- The finger ----------------------------------------------------
@@ -646,7 +714,9 @@ Rectangle {
             if (startPart !== "line" && across > width * 0.4
                     && Math.abs(mouse.y - startY) < across * 0.4
                     && Date.now() - startedAt < 400)
-                board.cancelled()
+                board.back()
+            else if (part === "voice")
+                voice.item.tap()
             else if (part === "key" && index >= 0)
                 board.type(board.keys[index])
             else if (part === "chip")
@@ -654,7 +724,7 @@ Rectangle {
             else if (part === "back" && !repeated)
                 board.erase()
             else if (part === "cancel")
-                board.cancelled()
+                board.back()
             else if (part === "done" && board.canAccept)
                 board.accepted()
         }

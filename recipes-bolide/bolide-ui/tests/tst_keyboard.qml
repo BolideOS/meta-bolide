@@ -294,6 +294,114 @@ Item {
             compare(board.text, "")
         }
 
+        // ---- Speaking ----
+
+        function voice() { return findChild(board, "keyboardVoice") }
+
+        // Presses the microphone key, speaks PHRASE and returns to the keys.
+        function say(phrase) {
+            tap("voice")
+            var client = voice().client
+            compare(client.phase, "starting")
+            client.phase = "listening"
+            client.answer(phrase)
+            tryVerify(function() { return !voice() })
+        }
+
+        function test_speech_goes_where_the_caret_is() {
+            open(false)
+            tryVerify(function() {
+                board.begin("dentis")
+                return chipTexts()[0] === "dentist"
+            })
+            board.begin("")
+            say("Pick up the kids.")
+            compare(board.text, "Pick up the kids ")
+            compare(board.cursor, board.text.length)
+            say("And the dog.")
+            compare(board.text, "Pick up the kids and the dog ")
+            say("Monday.")
+            compare(board.text, "Pick up the kids and the dog Monday ")
+            tap("s")
+            compare(board.text, "Pick up the kids and the dog Monday s")
+            board.erase()
+            board.cursor = 12
+            say("I think.")
+            compare(board.text, "Pick up the I think kids and the dog Monday ")
+            board.begin("Done. ")
+            say("Call her. She waits.")
+            compare(board.text, "Done. Call her. She waits. ")
+            board.type({ kind: "char", id: "!", label: "!" })
+            compare(board.text, "Done. Call her. She waits.!")
+        }
+
+        function test_a_search_can_be_spoken() {
+            open(true, { mode: "search" }, "Lon")
+            say("Portland, Oregon.")
+            compare(board.text, "Portland, Oregon")
+        }
+
+        function test_speaking_step_by_step() {
+            open(false, {}, "Buy")
+            tap("voice")
+            var client = voice().client
+            var title = findChild(board, "keyboardVoiceTitle")
+            var microphone = findChild(board, "keyboardVoiceMicrophone")
+            compare(title.text, "Getting ready")
+            verify(!microphone.visible)
+            verify(!findChild(board, "keyboard_done").visible)
+            // Too early to be done.
+            tapAt(160, 250)
+            compare(client.phase, "starting")
+            client.phase = "listening"
+            compare(title.text, "Speak now")
+            verify(microphone.visible)
+            tapAt(160, 250)
+            compare(client.phase, "working")
+            compare(title.text, "Writing")
+            client.answer("")
+            compare(title.text, "I didn't hear anything")
+            tapAt(160, 250)
+            compare(client.phase, "starting")
+            compare(board.text, "Buy")
+        }
+
+        // Cancel and the swipe lead back to the keys, not out of the keyboard.
+        function test_cancel_speaking() {
+            open(false, {}, "Buy")
+            tap("voice")
+            tapPart("cancel")
+            tryVerify(function() { return !voice() })
+            tap("voice")
+            mousePress(board, 10, 250)
+            mouseMove(board, 120, 255)
+            mouseMove(board, 260, 260)
+            mouseRelease(board, 260, 260)
+            tryVerify(function() { return !voice() })
+            compare(cancelled.count, 0)
+            tap("voice")
+            voice().client.failed("interrupted")
+            tryVerify(function() { return !voice() })
+            compare(board.text, "Buy")
+            tap("s")
+            compare(board.text, "Buys")
+        }
+
+        function test_no_microphone_key_data() {
+            return [{ tag: "password", mode: "password", installed: true },
+                    { tag: "digits", mode: "digits", installed: true },
+                    { tag: "not installed", mode: "text", installed: false }]
+        }
+
+        function test_no_microphone_key(data) {
+            var maker = KeyboardState.dictation()
+            if (!data.installed)
+                KeyboardState.found.dictation = null
+            open(false, { mode: data.mode })
+            compare(findChild(board, "key_voice"), null)
+            KeyboardState.found.dictation = maker
+        }
+
         // The edge swipes are off for as long as a keyboard is on the screen.
         function test_state() {
             compare(KeyboardState.open, false)

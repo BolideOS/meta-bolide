@@ -1,0 +1,73 @@
+parakeet: let the abort callback stop the encoder
+
+The callback was only asked between the encoder and the decoder, so a phrase
+that is no longer wanted kept the processor busy for seconds. Hand it to the
+CPU backend, which asks between graph nodes.
+
+Upstream-Status: Pending
+---
+diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
+index 6465575..122f4e1 100644
+--- a/src/arch/parakeet/model.cpp
++++ b/src/arch/parakeet/model.cpp
+@@ -1566,8 +1566,13 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
+     transcribe::configure_sched_n_threads(pc->sched, pc->n_threads);
+ 
+     // ----- Compute -----
++    transcribe::configure_sched_abort(pc->sched, pc->abort_cb, pc->abort_userdata);
+     const int64_t t_enc_start = ggml_time_us();
+     if (const ggml_status gs = ggml_backend_sched_graph_compute(pc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
++        if (gs == GGML_STATUS_ABORTED) {
++            pc->was_aborted = true;
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet run: ggml_backend_sched_graph_compute failed (%d)",
+                 static_cast<int>(gs));
+         return TRANSCRIBE_ERR_BACKEND;
+diff --git a/src/transcribe-batch-util.cpp b/src/transcribe-batch-util.cpp
+index e0d389b..eb40f06 100644
+--- a/src/transcribe-batch-util.cpp
++++ b/src/transcribe-batch-util.cpp
+@@ -88,6 +88,25 @@ int configure_sched_n_threads(ggml_backend_sched_t sched, int requested) {
+     return n_threads;
+ }
+ 
++void configure_sched_abort(ggml_backend_sched_t sched, bool (*abort_cb)(void *), void * userdata) {
++    if (sched == nullptr) {
++        return;
++    }
++    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
++        ggml_backend_t     be  = ggml_backend_sched_get_backend(sched, i);
++        ggml_backend_dev_t dev = ggml_backend_get_device(be);
++        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++        if (reg == nullptr) {
++            continue;
++        }
++        auto * fn = reinterpret_cast<ggml_backend_set_abort_callback_t>(
++            ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback"));
++        if (fn != nullptr) {
++            fn(be, abort_cb, userdata);
++        }
++    }
++}
++
+ bool parallel_for_all(int n, int n_threads, const std::function<bool(int)> & work) {
+     if (n <= 0) {
+         return true;
+diff --git a/src/transcribe-batch-util.h b/src/transcribe-batch-util.h
+index 7aeef25..d023355 100644
+--- a/src/transcribe-batch-util.h
++++ b/src/transcribe-batch-util.h
+@@ -104,6 +104,12 @@ int default_n_threads(int cap = 8);
+ // rolling the loop so the affinity-aware default is never forgotten.
+ int configure_sched_n_threads(ggml_backend_sched_t sched, int requested);
+ 
++// Let the CPU backends of the scheduler ask abort_cb between graph nodes, so a
++// long graph stops within milliseconds: ggml_backend_sched_graph_compute then
++// returns GGML_STATUS_ABORTED. A null callback clears it. GPU backends ignore
++// it. Call before every compute, like configure_sched_n_threads.
++void configure_sched_abort(ggml_backend_sched_t sched, bool (*abort_cb)(void *), void * userdata);
++
+ // ---------------------------------------------------------------------------
+ // Encoder-batch scaffolding (the run_batch() fast-path recipe)
+ //

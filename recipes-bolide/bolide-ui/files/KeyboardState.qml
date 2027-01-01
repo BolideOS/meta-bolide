@@ -8,4 +8,14 @@ import QtQml 2.12
 QtObject {
     property var board: null
     readonly property bool open: board !== null
+
+    readonly property var found: ({})
+    // Makes a `Dictation` (bolide-dictation), or null on a watch without it.
+    function dictation() {
+        if (found.dictation === undefined) {
+            var maker = Qt.createComponent("../dictation/Dictation.qml")
+            found.dictation = maker.status === Component.Ready ? maker : null
+        }
+        return found.dictation
+    }
 }

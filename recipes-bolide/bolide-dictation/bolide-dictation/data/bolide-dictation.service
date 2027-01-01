@@ -1,0 +1,14 @@
+[Unit]
+Description=BolideOS speech to text
+ConditionUser=!root
+
+# Started by the session bus when a keyboard's microphone key is pressed (see
+# org.bolideos.Dictation.service) and never enabled at boot: it leaves a few
+# seconds after the last phrase.
+[Service]
+Type=dbus
+BusName=org.bolideos.Dictation
+ExecStart=/usr/bin/bolide-dictation-service
+TimeoutStopSec=5
+# The speech model needs about 190 MB. When memory runs out it goes first.
+OOMScoreAdjust=500

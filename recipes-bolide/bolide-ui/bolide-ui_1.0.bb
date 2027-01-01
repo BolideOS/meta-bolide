@@ -9,9 +9,11 @@ SRC_URI = " \
     file://UiScale.qml \
     file://Keyboard.qml \
     file://KeyboardState.qml \
+    file://KeyboardVoice.qml \
     file://KeyboardWords.qml \
     file://KeyboardWords.js \
     file://keyboard-backspace.svg \
+    file://keyboard-microphone.svg \
     file://keyboard-shift.svg \
     file://keyboard-shift-on.svg \
     file://keyboard-shift-lock.svg \
@@ -33,9 +35,9 @@ do_install() {
 
     install -d "$module_dir"
     for file in qmldir UiScale.qml WallpaperBackdrop.qml Keyboard.qml \
-            KeyboardState.qml KeyboardWords.qml KeyboardWords.js \
-            keyboard-backspace.svg keyboard-shift.svg keyboard-shift-on.svg \
-            keyboard-shift-lock.svg; do
+            KeyboardState.qml KeyboardVoice.qml KeyboardWords.qml \
+            KeyboardWords.js keyboard-backspace.svg keyboard-microphone.svg \
+            keyboard-shift.svg keyboard-shift-on.svg keyboard-shift-lock.svg; do
         install -m 0644 ${UNPACKDIR}/$file "$module_dir/"
     done
 
