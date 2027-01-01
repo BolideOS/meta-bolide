@@ -68,8 +68,10 @@ ANDROID_SERIAL=<watch> scripts/push-wallpapers.py ~/wallpapers
 
 Without an argument it uses `$BOLIDE_WALLPAPERS`, or the folder `wallpapers` next
 to this repository. A picture added to the folder is added to the watch, and one
-deleted from the folder is deleted from the watch, bundled ones included. `--check`
-only checks the pictures. The script makes the picker previews itself.
+deleted from the folder is deleted from the watch, bundled ones included. One
+deleted on the watch, by holding it in the wallpaper picker, moves to `deleted/`
+in the folder the next time, so it stays gone. `--check` only checks the pictures.
+The script makes the picker previews itself.
 
 Every picture must be exactly 512x512 pixels (JPEG, PNG or WebP). That is enough
 for the largest screen AsteroidOS supports (480x480) and the part that moves on

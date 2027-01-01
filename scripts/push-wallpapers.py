@@ -5,8 +5,9 @@
     push-wallpapers.py --check                           # only check the pictures
 
 A picture added to the folder is added to the watch, a picture deleted from it
-is deleted from the watch. The folder is ../../wallpapers next to this
-repository, $BOLIDE_WALLPAPERS, or the argument.
+is deleted from the watch. One deleted on the watch, by holding it in the
+wallpaper picker, is moved to deleted/ in the folder. The folder is
+../../wallpapers next to this repository, $BOLIDE_WALLPAPERS, or the argument.
 """
 import argparse
 import hashlib
@@ -29,6 +30,10 @@ PREVIEWS = (227, 200, 180, 160, 140)
 PICTURES = {".jpg", ".jpeg", ".png", ".webp"}
 IGNORED = {".txt", ".md"}
 REMOTE = "/usr/share/bolide-shell/wallpapers"
+# The names this script gave the watch, to notice what was deleted there.
+GIVEN = "given.txt"
+# The watch's user, who may delete pictures.
+USER = 1000
 KEY = "/desktop/bolide/background-filename"
 DEFAULT = "000-flatmesh.jpg"
 SESSION = ("XDG_RUNTIME_DIR=/run/user/1000 "
@@ -128,6 +133,7 @@ def stage(files, target):
             for size in PREVIEWS:
                 image.resize((size, size), Image.LANCZOS).save(
                     target / str(size) / name, quality=88, optimize=True)
+    (target / GIVEN).write_text("".join(name + "\n" for name in sorted(files)))
 
 
 def manifest(root):
@@ -163,10 +169,13 @@ class Watch:
         return {name[2:]: digest for digest, name in
                 (line.split(None, 1) for line in output.splitlines())}
 
+    def given(self):
+        return self.shell(f"cat {REMOTE}/{GIVEN} 2>/dev/null || true")
+
     def replace(self, staged, count):
         with tempfile.NamedTemporaryFile(suffix=".tar") as archive:
             with tarfile.open(archive.name, "w") as tar:
-                tar.add(staged, arcname=".", filter=self.owned_by_root)
+                tar.add(staged, arcname=".", filter=self.permissions)
             self.adb("push", archive.name, "/tmp/bolide-wallpapers.tar")
         # The old folder stays in place until the new one is complete.
         self.shell(f"""
@@ -183,9 +192,10 @@ class Watch:
             sync""")
 
     @staticmethod
-    def owned_by_root(info):
-        info.uid = info.gid = 0
-        info.uname = info.gname = "root"
+    def permissions(info):
+        # Deleting a file takes a writable directory, not a writable file.
+        info.uid = info.gid = USER if info.isdir() and info.name != "." else 0
+        info.uname = info.gname = ""
         info.mode = 0o755 if info.isdir() else 0o644
         return info
 
@@ -205,11 +215,41 @@ def replacement(files):
     return "solid:#000000"
 
 
+def put_aside(path):
+    """Move a picture to deleted/ without replacing one that is there."""
+    folder = path.parent / "deleted"
+    folder.mkdir(exist_ok=True)
+    target, number = folder / path.name, 2
+    while target.exists():
+        target = folder / f"{path.stem}-{number}{path.suffix}"
+        number += 1
+    path.rename(target)
+
+
+def without_deleted(files, watch, present, out):
+    """The files less those deleted on the watch, which are put aside."""
+    given = set(watch.given().split())
+    gone = {name for name in given if "full/" + name not in present}
+    if gone == given:
+        # Nothing given is left: that was no single picture being deleted.
+        return files
+    for name in sorted(gone & set(files)):
+        put_aside(files[name])
+        out(f"{name} was deleted on the watch; it is now in "
+            f"{files[name].parent / 'deleted'}")
+    files = {name: path for name, path in files.items() if name not in gone}
+    if not files:
+        raise PushError("There are no wallpapers left to send.")
+    return files
+
+
 def push(files, watch, out=print):
+    present = watch.manifest()
+    files = without_deleted(files, watch, present, out)
     with tempfile.TemporaryDirectory() as directory:
         staged = Path(directory) / "wallpapers"
         stage(files, staged)
-        wanted, present = manifest(staged), watch.manifest()
+        wanted = manifest(staged)
         if wanted == present:
             out(f"Already up to date: {len(files)} files.")
             return

@@ -1,4 +1,5 @@
 import importlib.util
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,13 +15,22 @@ spec.loader.exec_module(wallpapers)
 class FakeWatch:
     def __init__(self, files=None, selection=""):
         self.files, self.selection, self.commands = files or {}, selection, []
+        self.names = ""
 
     def manifest(self):
         return dict(self.files)
 
+    def given(self):
+        return self.names
+
+    def delete(self, name):
+        self.files = {n: d for n, d in self.files.items()
+                      if n.split("/")[-1] != name}
+
     def replace(self, staged, count):
         self.files = wallpapers.manifest(staged)
         assert len(self.files) == count
+        self.names = (staged / wallpapers.GIVEN).read_text()
 
     def user(self, command):
         self.commands.append(command)
@@ -90,6 +100,47 @@ class PushWallpapersTest(unittest.TestCase):
 
         watch.selection = "'solid:#000000'"
         self.assertEqual(self.push(watch), ["Already up to date: 3 files."])
+
+    def test_a_picture_deleted_on_the_watch_is_put_aside(self):
+        for name in ("a.jpg", "b.png", "c.jpg"):
+            self.picture(name)
+        (self.folder / "deleted").mkdir()
+        self.picture("deleted/b.png", color="blue")
+        watch = FakeWatch()
+        self.push(watch)
+        watch.delete("b.jpg")
+        lines = self.push(watch)
+        self.assertIn("b.jpg was deleted on the watch", lines[0])
+        self.assertEqual({p.name for p in self.folder.glob("*.*")}, {"a.jpg", "c.jpg"})
+        self.assertEqual({p.name for p in (self.folder / "deleted").iterdir()},
+                         {"b.png", "b-2.png"})
+        self.assertNotIn("full/b.jpg", watch.files)
+        self.assertEqual(self.push(watch), ["Already up to date: 2 files."])
+        # Put back into the folder, it goes to the watch again.
+        (self.folder / "deleted" / "b-2.png").rename(self.folder / "b.png")
+        self.assertIn("added    b.jpg", self.push(watch))
+
+    def test_a_flashed_or_empty_watch_deletes_nothing(self):
+        self.picture("a.jpg")
+        self.picture("b.jpg")
+        watch = FakeWatch()
+        self.push(watch)
+        watch.files = {}
+        self.push(watch)
+        watch.files, watch.names = {"full/other.jpg": "x"}, ""
+        self.push(watch)
+        self.assertIn("full/b.jpg", watch.files)
+        self.assertFalse((self.folder / "deleted").exists())
+
+    def test_the_watch_user_can_delete_pictures_but_not_change_them(self):
+        def owner(name, kind):
+            info = tarfile.TarInfo(name)
+            info.type = kind
+            info = wallpapers.Watch.permissions(info)
+            return info.uid, info.mode
+        self.assertEqual(owner(".", tarfile.DIRTYPE), (0, 0o755))
+        self.assertEqual(owner("./full", tarfile.DIRTYPE), (1000, 0o755))
+        self.assertEqual(owner("./full/a.jpg", tarfile.REGTYPE), (0, 0o644))
 
     def test_the_shell_reloads_only_a_changed_wallpaper_in_use(self):
         self.picture("a.jpg")

@@ -78,6 +78,8 @@ FILES:${PN} += "/usr/share/bolide-launcher/ /usr/lib/systemd/user/ \
     /usr/bin/ /usr/share/lipstick/ /var/lib/environment/compositor/"
 
 pkg_postinst:${PN}() {
+    # The user can delete wallpapers in the picker.
+    chown 1000:1000 $D/usr/share/bolide-shell/wallpapers/*/
     if [ -z "$D" ]; then
         touch /usr/share/bolide-launcher/applauncher/006-glances.qml
         touch /usr/share/bolide-shell/applauncher/006-glances.qml
