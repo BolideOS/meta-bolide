@@ -27,20 +27,6 @@ RCONFLICTS:${PN} = "bolide-launcher bolide-settings"
 RREPLACES:${PN} = "bolide-launcher bolide-settings"
 RPROVIDES:${PN} = "bolide-launcher bolide-settings"
 
-# Downgrade QML import versions for Qt 5.12 compatibility
-# Must also cover launcher and settings QML files referenced via QRC
-do_configure:prepend() {
-    for dir in ${S} ; do
-        if [ -d "$dir" ]; then
-            find "$dir" -name "*.qml" | xargs sed -i \
-                -e 's/import QtQuick 2\.\(1[3-9]\|[2-9][0-9]\)/import QtQuick 2.12/g' \
-                -e 's/import QtGraphicalEffects 1\.[0-9]*/import QtGraphicalEffects 1.0/g' \
-                -e 's/import QtQuick\.Shapes 1\.[0-9]*/import QtQuick.Shapes 1.0/g' \
-                2>/dev/null || true
-        fi
-    done
-}
-
 do_install:append() {
     # Install launcher translations
     if ls ${S}/i18n/bolide-launcher.*.ts 1>/dev/null 2>&1; then

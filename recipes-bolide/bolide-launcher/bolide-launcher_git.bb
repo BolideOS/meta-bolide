@@ -23,15 +23,6 @@ RDEPENDS:${PN} += "qtdeclarative-qmlplugins qml-asteroid mce-qt5 qtwayland-plugi
 FILES:${PN} += "/usr/share/bolide-launcher/ /usr/lib/systemd/user/ /usr/share/translations/ \
     /usr/lib/systemd/user/default.target.wants/ /usr/bin/ /usr/share/lipstick/"
 
-# Downgrade QML import versions for Qt 5.12 compatibility
-do_configure:prepend() {
-    find ${S} -name "*.qml" | xargs sed -i \
-        -e 's/import QtQuick 2\.\(1[3-9]\|[2-9][0-9]\)/import QtQuick 2.12/g' \
-        -e 's/import QtGraphicalEffects 1\.[0-9]*/import QtGraphicalEffects 1.0/g' \
-        -e 's/import QtQuick\.Shapes 1\.[0-9]*/import QtQuick.Shapes 1.0/g' \
-        2>/dev/null || true
-}
-
 do_install:append() {
     lrelease -idbased ${S}/i18n/bolide-launcher.*.ts
     install -d ${D}/usr/share/translations/
