@@ -9,7 +9,7 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=84dcc94da3adb52b53ae4fa38fe49e5d"
 SRC_URI = "git://github.com/BolideOS/bolide-calculator.git;protocol=https;branch=main"
 # Pinned to a published commit so parsing needs no ls-remote. Local builds
 # override the source through EXTERNALSRC (local.conf).
-SRCREV = "a1a96173835a7453c25b6d14823820c3f24e1875"
+SRCREV = "349c611edd19d5ec5e525a1ce18e190c196fa2d0"
 PV = "0.1+git${SRCPV}"
 
 require ../bolide-app.inc
