@@ -14,7 +14,7 @@ Runs on a real watch over adb and prints one PASS or FAIL line per check.
 | `faces` | every watch face draws something on black and logs no error |
 | `brightness` | no value can make the screen unreadable, flashlight gives the level back, three wakes brighten a dim screen |
 | `quickpanel` | mute, airplane mode, brightness page, lock tile |
-| `pickers` | a new volume survives leaving the Sound page at once; a swipe or a tap over the wallpapers changes nothing, Set does; holding one deletes it, but only after Delete |
+| `pickers` | a new volume survives leaving the Sound page at once; a swipe or a tap over the wallpapers changes nothing, Set does; holding one deletes it, but only after Delete; sliding over the colors picks one, backing out does not; a hold of three seconds on the watch face opens its Settings page |
 | `swipepages` | the pages left and right of the watch face for each arrangement |
 | `apps` | cold and warm start of every installed app against 600 ms; an open app runs at normal priority and uses no CPU while idle |
 | `stayon` | the screen stays on for 70 s of steady use |
@@ -28,9 +28,10 @@ left open has expired anyway (`IDLE` changes this). It does not start while a
 workout is running.
 
 If somebody touches the screen or presses a button it stops at once and puts
-the settings back, including airplane mode, the watch face, the wallpaper, the pull-down's
-tiles and the workout it started. It then compares every setting with what it
-was before. Anything that could not be put back is named in a FAIL line and
-kept in `/tmp/watch-regress/saved`, and the next run tries again.
+the settings back, including airplane mode, the watch face and its colors, the
+wallpaper, the pull-down's tiles and the workout it started. It then compares
+every setting with what it was before. Anything that could not be put back is
+named in a FAIL line and kept in `/tmp/watch-regress/saved`, and the next run
+tries again.
 
 The watch needs the English locale and the default 320x360 screen.

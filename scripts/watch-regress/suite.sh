@@ -22,10 +22,12 @@ TILES=/desktop/bolide/quickpanel
 # The settings the sections change. An empty saved value means "never set".
 WALLPAPER=/desktop/bolide/background-filename
 FACE=/desktop/bolide/watchface
+COLOR=$FACE/foreground-color
+COLORS="$COLOR $FACE/foreground-gradient-color $FACE/foreground-gradient-direction"
 PICTURES=/usr/share/bolide-shell/wallpapers
 # A copy of a wallpaper to delete. Its name puts it in front of the original.
 COPY=008-celestial-aregress.jpg
-KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $FACE $WALLPAPER $TILES/slider $TILES/enabled"
+KEYS="$(echo "$DCONF" | cut -d'|' -f1) /desktop/bolide/pre-mute-level $FACE $COLORS $WALLPAPER $TILES/slider $TILES/enabled"
 # snapshot DIR: everything the sections change.
 snapshot() {
     mkdir -p $1
@@ -268,6 +270,21 @@ t_pickers() {
     [ "$(dget $WALLPAPER)" != "$w" ] && pass "another wallpaper takes its place" || fail "the deleted wallpaper is still in use"
     # Back to the menu, then to the face.
     putkey $WALLPAPER; swipe 70 200 230 204; swipe 70 200 230 204
+
+    # One colour, so that its button is on the left below the preview.
+    dset $COLOR "'#ffffff'"; dset $FACE/foreground-gradient-color "''"; page facecolor
+    tap 83 281 1.5; swipe 1 180 200 184; same "backing out of the colors picks none" "'#ffffff'" "$(dget $COLOR)"
+    # Blue is on the right; the green part depends on where exactly.
+    tap 83 281 1.5; $G 160 180 300 180 600; sleep 1.5; a=$(dget $COLOR)
+    case $a in "'#00"??"ff'") pass "sliding to a color picks it";; *) fail "sliding to blue picked $a";; esac
+    for k in $COLORS; do putkey $k; done; swipe 70 200 230 204; swipe 70 200 230 204
+
+    # Three seconds on the watch face open the page Settings has for it.
+    f=$(dget $FACE); soff; mark; son 2
+    $G 160 180 160 180 2200; sleep 1.5; same "a short hold on the face does nothing" 0 "$(since | grep -c 'Opening settings page')"
+    $G 160 180 160 180 3300; sleep 1.5; same "a long one opens the watch faces" 1 "$(since | grep -c 'Opening settings page watchface')"
+    swipe 70 200 230 204; mark; swipe 160 330 160 60; a=$(panel); swipe 160 90 160 330
+    same "one swipe back leads to the face" "0,1 0,0 $f" "$a $(panel) $(dget $FACE)"
 }
 
 t_screen() {
