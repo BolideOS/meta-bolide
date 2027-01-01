@@ -1,0 +1,278 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Draw the controls in the colours of the theme
+
+The background, icons, switches, spinners, separators and page dots take their
+colours from org.bolide.theme and follow it while an app is open. An app that
+sets its own background keeps it.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/controls/qml/Application.qml     | 10 ++++++----
+ src/controls/qml/CircularSpinner.qml |  3 ++-
+ src/controls/qml/IconButton.qml      |  7 ++++---
+ src/controls/qml/Label.qml           |  7 ++++---
+ src/controls/qml/PageDot.qml         |  3 ++-
+ src/controls/qml/RemorseTimer.qml    |  3 ++-
+ src/controls/qml/RowSeparator.qml    | 10 +++++-----
+ src/controls/qml/Spinner.qml         |  3 ++-
+ src/controls/qml/StatusPage.qml      |  2 ++
+ src/controls/qml/Switch.qml          |  3 +++
+ 10 files changed, 32 insertions(+), 19 deletions(-)
+
+diff --git a/src/controls/qml/Application.qml b/src/controls/qml/Application.qml
+index 8316b07..5d51a5f 100644
+--- a/src/controls/qml/Application.qml
++++ b/src/controls/qml/Application.qml
+@@ -19,6 +19,7 @@
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
+ import org.asteroid.utils 1.0
++import org.bolide.theme 1.0
+ 
+ /*!
+     \qmltype Application
+@@ -59,13 +60,14 @@ Application_p {
+     anchors.fill: parent
+ 
+     /*!
+-        Color at the bottom of the background.
++        Color at the bottom of the background, by default that of the theme.
+      */
+-    property color outerColor: "#000000"
++    property color outerColor: Theme.appOuterColor
+     /*!
+-        Color at the top of the background, darkened to keep text legible.
++        Color at the top of the background, by default that of the theme. It is
++        darkened to keep text legible.
+      */
+-    property color centerColor: "#333333"
++    property color centerColor: Theme.appCenterColor
+ 
+     function animIndicators() {
+         rightIndicator.animate();
+diff --git a/src/controls/qml/CircularSpinner.qml b/src/controls/qml/CircularSpinner.qml
+index 74dcaf4..99917f5 100644
+--- a/src/controls/qml/CircularSpinner.qml
++++ b/src/controls/qml/CircularSpinner.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ 
+ /*!
+     \qmltype CircularSpinner
+@@ -85,7 +86,7 @@ PathView {
+         id: separator
+         width: 1
+         height: parent.height*0.8
+-        color: "#88FFFFFF"
++        color: AppColors.accent
+         anchors.verticalCenter: parent.verticalCenter
+         anchors.right: parent.right
+         visible: false
+diff --git a/src/controls/qml/IconButton.qml b/src/controls/qml/IconButton.qml
+index 2783b14..d0d404b 100644
+--- a/src/controls/qml/IconButton.qml
++++ b/src/controls/qml/IconButton.qml
+@@ -18,6 +18,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ 
+ /*!
+@@ -57,10 +58,10 @@ import org.bolide.ui 1.0
+ MouseArea {
+     id: iconButton
+ 
+-    /*! Color of the icon */
+-    property color iconColor: "#FFFFFFFF"
++    /*! Color of the icon, by default the accent of the theme */
++    property color iconColor: AppColors.accent
+     /*! Color of the icon once pressed*/
+-    property color pressedIconColor: "#FFFFFFFF"
++    property color pressedIconColor: AppColors.accent
+     /*! The name of the icon */
+     property alias iconName: icon.name
+ 
+diff --git a/src/controls/qml/Label.qml b/src/controls/qml/Label.qml
+index 71111c8..a1da471 100644
+--- a/src/controls/qml/Label.qml
++++ b/src/controls/qml/Label.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ 
+ /*!
+@@ -25,8 +26,8 @@ import org.bolide.ui 1.0
+ 
+    \brief Provides a way to get a text label sized for AsteroidOS.
+ 
+-   This is a simple wrapper for \l Text that by default has white text with 
+-   \l Text::font.pixelSize of \l Dims::defaultFontSize.
++   This is a simple wrapper for \l Text that by default has the text
++   color of the theme with \l Text::font.pixelSize of \l Dims::defaultFontSize.
+ 
+    Here is a short example that shows some text in a blue rectangle on a yellow background:
+ 
+@@ -55,7 +56,7 @@ import org.bolide.ui 1.0
+ 
+ */
+ Text {
+-    color: "white"
++    color: AppColors.text
+     font {
+         family: UiScale.fontFamily
+         pixelSize: UiScale.textPx(Dims.defaultFontSize)
+diff --git a/src/controls/qml/PageDot.qml b/src/controls/qml/PageDot.qml
+index 0866b15..feeb17d 100644
+--- a/src/controls/qml/PageDot.qml
++++ b/src/controls/qml/PageDot.qml
+@@ -16,6 +16,7 @@
+  */
+ 
+ import QtQuick 2.9
++import org.bolide.theme 1.0
+ 
+ 
+ /*!
+@@ -83,7 +84,7 @@ Item {
+                 width: parent.height
+                 height: parent.height
+                 radius: parent.height
+-                color: "white"
++                color: index == currentIndex ? AppColors.accent : AppColors.text
+                 opacity: index == currentIndex ? 1 : 0.5
+             }
+         }
+diff --git a/src/controls/qml/RemorseTimer.qml b/src/controls/qml/RemorseTimer.qml
+index abeda0c..56fa69c 100644
+--- a/src/controls/qml/RemorseTimer.qml
++++ b/src/controls/qml/RemorseTimer.qml
+@@ -30,6 +30,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ 
+ /*!
+@@ -158,7 +159,7 @@ Rectangle {
+         height: width
+         segmentAmount: remorseTimer.gaugeSegmentAmount
+         inputValue: remorseTimer.arcValue
+-        fgColor: "#ffffff"
++        fgColor: AppColors.accent
+         bgColor: Qt.rgba(1, 1, 1, 0.2)
+         start: remorseTimer.gaugeStartDegree
+         endFromStart: remorseTimer.gaugeEndFromStartDegree
+diff --git a/src/controls/qml/RowSeparator.qml b/src/controls/qml/RowSeparator.qml
+index e414ced..01d37dd 100644
+--- a/src/controls/qml/RowSeparator.qml
++++ b/src/controls/qml/RowSeparator.qml
+@@ -18,6 +18,7 @@
+ import QtQuick 2.9
+ import org.asteroid.utils 1.0
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ 
+ /*!
+  *   \qmltype RowSeparator
+@@ -30,9 +31,8 @@ import org.asteroid.controls 1.0
+  *   physical pixel at 400px and scaling proportionally on larger
+  *   displays.
+  *
+- *   The separator color defaults to a low-opacity white suitable for
+- *   use on dark backgrounds. Both \l color and \l height can be
+- *   overridden by the caller.
++ *   The separator color defaults to the lines of the theme. Both
++ *   \l color and \l height can be overridden by the caller.
+  *
+  *   By default RowSeparator behaves as a plain horizontal rule sized to
+  *   its parent width, suitable for use as a sibling in a \l Column or
+@@ -77,8 +77,8 @@ import org.asteroid.controls 1.0
+  *   \endqml
+  */
+ Rectangle {
+-    /*! the color of the separator line, defaults to low-opacity white */
+-    color: "#40ffffff"
++    /*! the color of the separator line, defaults to the lines of the theme */
++    color: AppColors.line
+     /*! the thickness of the separator, defaults to Dims.l(0.25) */
+     height: Math.max(1, Dims.l(0.25))
+     /*! anchor the separator to the bottom edge of the parent, useful
+diff --git a/src/controls/qml/Spinner.qml b/src/controls/qml/Spinner.qml
+index 7dd2f80..b7dd5de 100644
+--- a/src/controls/qml/Spinner.qml
++++ b/src/controls/qml/Spinner.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ 
+ 
+ /*!
+@@ -64,7 +65,7 @@ ListView {
+         id: separator
+         width: 1
+         height: parent.height*0.8
+-        color: "#88FFFFFF"
++        color: AppColors.accent
+         anchors.verticalCenter: parent.verticalCenter
+         anchors.right: parent.right
+         visible: false
+diff --git a/src/controls/qml/StatusPage.qml b/src/controls/qml/StatusPage.qml
+index cb7d881..fde4519 100644
+--- a/src/controls/qml/StatusPage.qml
++++ b/src/controls/qml/StatusPage.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ 
+ 
+@@ -74,6 +75,7 @@ Item {
+         id: statusIcon
+         anchors.fill: statusBackground
+         anchors.margins: Dims.l(3)
++        color: AppColors.accent
+     }
+     MouseArea {
+         id: statusMA
+diff --git a/src/controls/qml/Switch.qml b/src/controls/qml/Switch.qml
+index bfaaa2e..86badc5 100644
+--- a/src/controls/qml/Switch.qml
++++ b/src/controls/qml/Switch.qml
+@@ -18,6 +18,7 @@
+ 
+ import QtQuick 2.5
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ 
+ /*!
+@@ -70,6 +71,7 @@ Item {
+         id: onIcon
+         anchors.fill: parent
+         name: "ios-checkmark-circle-outline"
++        color: AppColors.accent
+         opacity: checked ? (!enabled ? 0.6 : 1.0) : 0.0
+         Behavior on opacity { NumberAnimation { duration: 100 } }
+     }
+@@ -77,6 +79,7 @@ Item {
+         id: offIcon
+         anchors.fill: parent
+         name: "ios-circle-outline"
++        color: AppColors.textSoft
+         opacity: !checked ? (!enabled ? 0.6 : 1.0) : 0.0
+         Behavior on opacity { NumberAnimation { duration: 100 } }
+     }

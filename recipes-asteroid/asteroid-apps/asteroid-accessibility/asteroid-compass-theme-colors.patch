@@ -1,0 +1,43 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Compass: use the colours of the theme
+
+The background and the letters come from the theme. North stays orange, a shade
+that reads on every one of them.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/main.qml | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/src/main.qml b/src/main.qml
+index b5b1e3b..4f0fbcb 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -20,6 +20,7 @@
+ 
+ import QtQuick 2.5
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ import QtSensors 5.3
+ import QtGraphicalEffects 1.15
+@@ -27,9 +28,6 @@ import QtGraphicalEffects 1.15
+ Application {
+     id: app
+ 
+-    centerColor: "#29A600"
+-    outerColor: "#070C00"
+-
+     property real rotation: 0
+     property int calibration: 0
+ 
+@@ -86,7 +84,7 @@ Application {
+                     property var angle: (index / outerRing.count) * 2 * Math.PI
+                     property var cardinalDirections: ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+                     rotation: app.rotation
+-                    color: index == 0 ? "#c2620c" : "white"
++                    color: index == 0 ? "#FF9A3C" : AppColors.text
+                     text: cardinalDirections[index]
+                     anchors {
+                         centerIn: parent

@@ -1,0 +1,88 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Diamonds: use the colours of the theme
+
+The background and the score boxes come from the theme. The tiles keep their
+colours, which tell the numbers apart.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/Game.qml | 13 +++++++------
+ src/main.qml |  3 ---
+ 2 files changed, 7 insertions(+), 9 deletions(-)
+
+diff --git a/src/Game.qml b/src/Game.qml
+index d9d124e..94fcb2c 100644
+--- a/src/Game.qml
++++ b/src/Game.qml
+@@ -3,6 +3,7 @@ import Nemo.Configuration 1.0
+ import org.nemomobile.lipstick 0.1
+ import org.asteroid.utils 1.0
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ 
+ Item {
+@@ -318,13 +319,13 @@ Item {
+                 width: parent.width*0.3
+                 height: parent.height*0.12
+                 radius: 3
+-                color: "#af590b"
++                color: AppColors.primaryFill
+ 
+                 Text {
+                     anchors.top: parent.top
+                     anchors.topMargin: parent.height*0.1
+                     width: parent.width
+-                    color: "#fff"
++                    color: AppColors.primaryText
+                     text: logic.score
+                     font.bold: true
+                     verticalAlignment: Text.AlignVCenter
+@@ -336,7 +337,7 @@ Item {
+                     anchors.top: parent.top
+                     anchors.topMargin: parent.height*0.6
+                     width: parent.width
+-                    color: "#eee4da"
++                    color: AppColors.primaryText
+                     //% "SCORE"
+                     text: qsTrId("id-score")
+                     font.bold: true
+@@ -353,13 +354,13 @@ Item {
+                 width: parent.width*0.3
+                 height: parent.height*0.12
+                 radius: 3
+-                color: "#af590b"
++                color: AppColors.primaryFill
+ 
+                 Text {
+                     anchors.top: parent.top
+                     anchors.topMargin: parent.height*0.1
+                     width: parent.width
+-                    color: "#fff"
++                    color: AppColors.primaryText
+                     text: logic.bestScore
+                     font.bold: true
+                     verticalAlignment: Text.AlignVCenter
+@@ -371,7 +372,7 @@ Item {
+                     anchors.top: parent.top
+                     anchors.topMargin: parent.height*0.6
+                     width: parent.width
+-                    color: "#eee4da"
++                    color: AppColors.primaryText
+                     //% "BEST"
+                     text: qsTrId("id-best")
+                     font.bold: true
+diff --git a/src/main.qml b/src/main.qml
+index f8d814d..3a18bff 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -20,8 +20,5 @@ import org.asteroid.controls 1.0
+ 
+ Application {
+     id: app
+-    centerColor: "#009933"
+-    outerColor: "#000C00"
+-
+     Game {}
+ }

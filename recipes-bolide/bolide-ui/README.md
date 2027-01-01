@@ -20,6 +20,30 @@ decodes the image at 48 px wide, asynchronously, and lets bilinear upscaling
 soften it, so there is no blur shader, no offscreen pass and no extra render
 cost. The alarm app and presenter use it instead of the flat-mesh triangles.
 
+## The colours
+
+`org.bolide.theme 1.0` holds the themes picked in Settings → Personalization →
+Theme, for the shell, its settings and every app. `Theme` has the values of the current
+theme and follows the setting by itself, also while an app is open. `AppColors`
+turns them into the colours an app draws with, all opaque:
+
+| for | use |
+| --- | --- |
+| text | `text`, `textSoft`; `accent` for what should stand out |
+| rows, bars and lines | `rowFill`, `rowFillActive`, `barFill`, `line` |
+| a button | `buttonFill`, pressed `buttonFillPressed`, with `text` on it |
+| the main button or block | `primaryFill`, pressed `primaryFillPressed`, with `primaryText` on it |
+| text on `accent` | `accentText` |
+| a slider or switch | `trackFill`, `trackValue` |
+| deleting | `danger`, or `dangerFill`, `dangerFillPressed` with `dangerText` |
+
+`danger` and its kin are the same in every theme. So is any colour that means
+something, such as a heart rate zone or the light of the flashlight.
+`Application` takes its background from the theme: leave `centerColor` and
+`outerColor` alone unless the app needs a fixed one, like the ringing alarm. A
+`Canvas` repaints when `Theme.version` changes. `tests/tst_theme.qml` checks
+that every theme has all values and keeps text readable on each fill.
+
 ## The keyboard
 
 `Keyboard` is the one on-screen keyboard of the watch: the time zone search,

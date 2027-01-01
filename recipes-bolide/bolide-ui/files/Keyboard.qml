@@ -1,5 +1,6 @@
 import QtQuick 2.12
 import org.asteroid.utils 1.0
+import org.bolide.theme 1.0
 import org.bolide.ui 1.0
 
 // The on-screen keyboard of the whole watch. It covers the page it is typed
@@ -52,11 +53,11 @@ Rectangle {
     // Texts that were typed before or are likely: ["Meeting", ...]
     property var phrases: []
 
-    property color accent: "#4aa3ff"
-    property color textColor: "white"
-    property color dimColor: "#9a9aa0"
-    property color chipColor: "#2c2c2e"
-    property color pressedColor: "#55555a"
+    property color accent: AppColors.accent
+    property color textColor: AppColors.text
+    property color dimColor: AppColors.textSoft
+    property color chipColor: AppColors.buttonFill
+    property color pressedColor: AppColors.buttonFillPressed
     property string fontFamily: UiScale.fontFamily || "Roboto Condensed"
 
     property bool round: DeviceSpecs.hasRoundScreen

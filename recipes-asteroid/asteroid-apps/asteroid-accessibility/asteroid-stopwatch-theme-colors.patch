@@ -1,0 +1,106 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Stopwatch: use the colours of the theme
+
+The background, the time and the reset button come from the theme. A faster or
+slower lap stays green or orange.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/LapPage.qml |  8 ++++----
+ src/main.qml    | 17 ++++++++---------
+ 2 files changed, 12 insertions(+), 13 deletions(-)
+
+diff --git a/src/LapPage.qml b/src/LapPage.qml
+index 245778d..230470f 100644
+--- a/src/LapPage.qml
++++ b/src/LapPage.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ import org.asteroid.utils 1.0
+ 
+@@ -84,8 +85,7 @@ Item {
+                     verticalCenter: parent.verticalCenter
+                 }
+                 font.pixelSize: UiScale.textPx(Dims.l(6))
+-                color: "#CCCCF3"
+-                opacity: 0.6
++                color: AppColors.textSoft
+                 text: {
+                     var total = lapPage.lapList ? lapPage.lapList.length : 0
+                     return isCurrentRow ? "L" + (total + 1) : "L" + (total - lapIndex)
+@@ -137,7 +137,7 @@ Item {
+                 }
+                 color: {
+                     var lapArr = lapPage.lapList
+-                    if (!lapArr || lapIndex + 1 >= lapArr.length) return "#CCCCF3"
++                    if (!lapArr || lapIndex + 1 >= lapArr.length) return AppColors.textSoft
+                     var prev = lapArr[lapIndex + 1]
+                     var prev2 = (lapIndex + 2 < lapArr.length) ? lapArr[lapIndex + 2] : 0
+                     return ((lapArr[lapIndex] - prev) - (prev - prev2)) <= 0 ? "#AAEE44" : "#FF6644"
+@@ -189,7 +189,7 @@ Item {
+             }
+             color: {
+                 var lapArr = lapPage.lapList
+-                if (!lapArr || lapArr.length < 2) return "#CCCCF3"
++                if (!lapArr || lapArr.length < 2) return AppColors.textSoft
+                 var cur = lapPage.elapsedMs < 0 ? 0 : lapPage.elapsedMs
+                 var curSplit = cur - lapArr[0]
+                 var prev = lapArr[0] - lapArr[1]
+diff --git a/src/main.qml b/src/main.qml
+index 0765b20..31df7b2 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -21,15 +21,13 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ import org.asteroid.stopwatch 1.0
+ 
+ Application {
+     id: app
+ 
+-    centerColor: "#9800A6"
+-    outerColor: "#0C0009"
+-
+     property string swState: Stopwatch.running ? "running"
+                            : Stopwatch.elapsed < 0 ? "zero" : "paused"
+ 
+@@ -40,17 +38,17 @@ Application {
+     function toTimeString(usec) {
+         var mod = Math.abs(usec)
+         if (mod >= 3600000) {      // Hours + Minutes + Seconds
+-            return  '<font color=\"#FFFFFF\" size="3">' + Math.floor(mod / 3600000) + '<sup>h</sup>' + '<br></font>' +
+-                    '<font color=\"#CCCCF3\" size="1">' + zeroPad(Math.floor((mod % 3600000) / 60000)) + '<sup>m</sup>' +
++            return  '<font color="' + AppColors.text + '" size="3">' + Math.floor(mod / 3600000) + '<sup>h</sup>' + '<br></font>' +
++                    '<font color="' + AppColors.textSoft + '" size="1">' + zeroPad(Math.floor((mod % 3600000) / 60000)) + '<sup>m</sup>' +
+                     zeroPad(Math.floor((mod % 60000) / 1000)) + '<sup>s</sup></font>'
+ 
+         } else if (mod >= 60000) { // Minutes + Seconds + Tenth
+-            return '<font color="#FFFFFF" size="3">' + zeroPad(Math.floor((mod % 3600000) / 60000)) + '<sup>m</sup>' + '<br></font>' +
+-                   '<font color="#CCCCF3" size="1">' + zeroPad(Math.floor((mod % 60000) / 1000)) + '<sup>s</sup>' +
++            return '<font color="' + AppColors.text + '" size="3">' + zeroPad(Math.floor((mod % 3600000) / 60000)) + '<sup>m</sup>' + '<br></font>' +
++                   '<font color="' + AppColors.textSoft + '" size="1">' + zeroPad(Math.floor((mod % 60000) / 1000)) + '<sup>s</sup>' +
+                    Math.floor((mod % 1000) / 100) + '</font>'
+         } else {                   // Seconds + Tenth
+-            return '<font color="#FFFFFF" size="3">' + zeroPad(Math.floor((mod % 60000) / 1000)) + '<sup>s</sup>' + '</font>' +
+-                   '<font color="#CCCCF3" size="1">' + Math.floor((mod % 1000) / 100) + '</font>'
++            return '<font color="' + AppColors.text + '" size="3">' + zeroPad(Math.floor((mod % 60000) / 1000)) + '<sup>s</sup>' + '</font>' +
++                   '<font color="' + AppColors.textSoft + '" size="1">' + Math.floor((mod % 1000) / 100) + '</font>'
+         }
+     }
+ 
+@@ -123,6 +121,7 @@ Application {
+                     Icon {
+                         anchors.centerIn: parent
+                         name: "ios-refresh"
++                        color: AppColors.accent
+                         width: Dims.l(24)
+                         height: Dims.l(24)
+                     }

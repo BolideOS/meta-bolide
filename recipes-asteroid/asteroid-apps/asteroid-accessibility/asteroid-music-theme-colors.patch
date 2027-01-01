@@ -1,0 +1,54 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Music: use the colours of the theme
+
+The background and the volume bar come from the theme.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/main.qml | 10 +++-------
+ 1 file changed, 3 insertions(+), 7 deletions(-)
+
+diff --git a/src/main.qml b/src/main.qml
+index 4c4b0c6..39d1625 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -17,6 +17,7 @@
+ 
+ import QtQuick 2.9
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ import org.asteroid.utils 1.0
+ import org.nemomobile.mpris 1.0
+@@ -24,9 +25,6 @@ import org.nemomobile.mpris 1.0
+ Application {
+     id: app
+ 
+-    centerColor: "#2577B3"
+-    outerColor: "#000619"
+-
+     property bool isPlaying: mprisManager.currentService && mprisManager.playbackStatus == Mpris.Playing
+     property double bufferedVolume: 0.0
+ 
+@@ -168,8 +166,7 @@ Application {
+             anchors.horizontalCenter: parent.horizontalCenter
+             height: Dims.h(2)
+             width: Dims.w(28)
+-            color: "white"
+-            opacity: 0.6
++            color: AppColors.trackFill
+             radius: 12
+         }
+ 
+@@ -178,9 +175,8 @@ Application {
+             anchors.left: volumeSlider.left
+             anchors.bottom: volumeSlider.bottom
+             width: volumeSlider.width * mprisManager.volume
+-            color: "white"
++            color: AppColors.trackValue
+             radius: 12
+-            opacity: 1.0
+         }
+ 
+         IconButton {

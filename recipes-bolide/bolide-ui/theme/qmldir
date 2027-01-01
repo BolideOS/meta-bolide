@@ -1,0 +1,3 @@
+module org.bolide.theme
+singleton Theme 1.0 Theme.qml
+singleton AppColors 1.0 AppColors.qml

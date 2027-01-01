@@ -1,0 +1,73 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Heart rate: use the colours of the theme
+
+The background, the arc and the previous reading come from the theme.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/main.qml | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/src/main.qml b/src/main.qml
+index c7b3116..358396a 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -20,6 +20,7 @@
+ import QtQuick 2.9
+ import QtSensors 5.11
+ import org.asteroid.controls 1.0
++import org.bolide.theme 1.0
+ import org.bolide.ui 1.0
+ import org.asteroid.utils 1.0
+ import Nemo.KeepAlive 1.1
+@@ -27,9 +28,6 @@ import Nemo.KeepAlive 1.1
+ Application {
+     id: app
+ 
+-    centerColor: "#0097A6"
+-    outerColor: "#00060C"
+-
+     readonly property real arcStartOffset: -181
+     readonly property real arcGapHeart: 52
+ 
+@@ -62,6 +60,11 @@ Application {
+     onArcEndStepChanged: canvas.requestPaint()
+     onArcBpmOffsetChanged: canvas.requestPaint()
+ 
++    Connections {
++        target: Theme
++        function onVersionChanged() { canvas.requestPaint() }
++    }
++
+     HrmSensor {
+         active: true
+         onReadingChanged: {
+@@ -124,7 +127,7 @@ Application {
+                 ctx.beginPath()
+                 ctx.lineCap = "round"
+                 ctx.lineWidth = Dims.h(3.4)
+-                ctx.strokeStyle = "#38FF12"
++                ctx.strokeStyle = AppColors.accent
+                 ctx.arc(x, y, (Dims.w(100) / 2.9), start, gap1, false)
+                 ctx.stroke()
+                 ctx.beginPath()
+@@ -165,7 +168,7 @@ Application {
+         Text {
+             id: lastBpmText
+             z: 2
+-            color: "#ffffff"
++            color: AppColors.text
+             anchors {
+                 centerIn: parent
+                 horizontalCenterOffset: -Dims.w(34.5)
+@@ -187,7 +190,8 @@ Application {
+                 }
+                 font.family: "Source Sans Pro"
+                 font.pixelSize: Dims.h(7)
+-                color: "#6638FF12"
++                color: AppColors.accent
++                opacity: 0.4
+                 text: lastBpm > 0 ? "\u25B6" : ""
+             }
+             transform: Rotation {

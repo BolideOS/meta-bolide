@@ -1,0 +1,25 @@
+From: BolideOS maintainers <maintainers@bolideos.invalid>
+Date: Fri, 1 Jan 2027 10:30:00 -0800
+Subject: [PATCH] Timer: use the colours of the theme
+
+The background comes from the theme, like the controls do.
+
+Upstream-Status: Inappropriate [BolideOS-specific look]
+---
+ src/main.qml | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/src/main.qml b/src/main.qml
+index fb9142b..c3860b5 100644
+--- a/src/main.qml
++++ b/src/main.qml
+@@ -26,9 +26,6 @@ import Nemo.Alarms 1.0
+ Application {
+     id: app
+ 
+-    centerColor: "#A6005F"
+-    outerColor: "#0C0003"
+-
+     property var alarmObject: null
+     property var startDate: 0
+     property int selectedTime: 0
