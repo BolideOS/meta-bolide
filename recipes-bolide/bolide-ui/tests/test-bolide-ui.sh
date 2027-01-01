@@ -8,9 +8,10 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/bolide-ui.XXXXXX")
 trap 'find "$TMP" -depth -delete' EXIT
 
 mkdir -p "$TMP/qml/org/bolide/ui"
-cp "$BASE/files/qmldir" "$TMP/qml/org/bolide/ui/"
-cp "$BASE/files/UiScale.qml" "$TMP/qml/org/bolide/ui/"
-cp "$BASE/files/WallpaperBackdrop.qml" "$TMP/qml/org/bolide/ui/"
+# Only what the package installs, so a file missing in the recipe fails here.
+for file in $(sed -n 's|^ *file://\([^ ]*\).*|\1|p' "$BASE/bolide-ui_1.0.bb"); do
+    cp "$BASE/files/$file" "$TMP/qml/org/bolide/ui/"
+done
 
 grep -Fq 'key: "/org/bolideos/settings/text-size"' \
     "$BASE/files/UiScale.qml"
@@ -22,10 +23,9 @@ grep -Fq 'singleton UiScale 1.0 UiScale.qml' "$BASE/files/qmldir"
 grep -Fq 'WallpaperBackdrop 1.0 WallpaperBackdrop.qml' "$BASE/files/qmldir"
 grep -Fq 'key: "/desktop/bolide/background-filename"' \
     "$BASE/files/WallpaperBackdrop.qml"
-grep -Fq 'WallpaperBackdrop.qml "$module_dir/"' "$BASE/bolide-ui_1.0.bb"
 # The soft look must never need a blur shader or an offscreen pass.
 ! grep -Eq 'ShaderEffect|FastBlur|GaussianBlur|MultiEffect|layer\.enabled' \
-    "$BASE/files/WallpaperBackdrop.qml"
+    "$BASE/files/WallpaperBackdrop.qml" "$BASE/files/Keyboard.qml"
 grep -Fq '${libdir}/qml/org/bolide/ui/' "$BASE/bolide-ui_1.0.bb"
 grep -Fq '/usr/lib/qml/org/bolide/ui' "$BASE/bolide-ui_1.0.bb"
 grep -Fq 'nemo-qml-plugin-configuration' "$BASE/bolide-ui_1.0.bb"
@@ -42,11 +42,11 @@ command -v qmltestrunner >/dev/null 2>&1 ||
         exit 1
     }
 
-QT_QPA_PLATFORM=offscreen \
-QML2_IMPORT_PATH="$TMP/qml:$BASE/tests/mock-qml" \
-    qmltestrunner -input "$BASE/tests/tst_ui_scale.qml"
-
-QT_QPA_PLATFORM=offscreen \
-QML2_IMPORT_PATH="$TMP/qml:$BASE/tests/mock-qml" \
-    qmltestrunner -input "$BASE/tests/tst_wallpaper_backdrop.qml"
+# mock-qml also serves the tests of the apps, which bring their own
+# org.asteroid.utils; the one in mock-utils is only for here.
+for test in tst_ui_scale tst_wallpaper_backdrop tst_keyboard; do
+    QT_QPA_PLATFORM=offscreen \
+    QML2_IMPORT_PATH="$TMP/qml:$BASE/tests/mock-qml:$BASE/tests/mock-utils" \
+        qmltestrunner -input "$BASE/tests/$test.qml"
+done
 

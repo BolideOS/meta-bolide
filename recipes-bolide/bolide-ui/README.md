@@ -20,6 +20,57 @@ decodes the image at 48 px wide, asynchronously, and lets bilinear upscaling
 soften it, so there is no blur shader, no offscreen pass and no extra render
 cost. The alarm app and presenter use it instead of the flat-mesh triangles.
 
+## The keyboard
+
+`Keyboard` is the one on-screen keyboard of the watch: the time zone search,
+Wi-Fi and Bluetooth passwords and calendar titles all use it, and a new text
+box should too. It takes the whole screen. From top to bottom: Cancel and Done,
+the text so far with a caret (tap or drag to move it), two suggestions, and
+QWERTY keys with Shift (twice for capitals), digits and symbols.
+
+| `mode` | for | what is suggested |
+| --- | --- | --- |
+| `text` | titles, notes | the caller's `phrases`, then words: completions and close spellings |
+| `search` | picking from a list | the caller's two best `choices`, as `{ text, detail }` |
+| `password` | passwords | nothing; the text is shown as it is typed |
+| `digits` | PINs | nothing |
+
+Load it when a text box is tapped, over everything else, and drop it after:
+
+```qml
+Loader {
+    id: typing
+    anchors.fill: parent
+    z: 10
+    active: false
+    sourceComponent: Keyboard {
+        placeholder: "Title"
+        onAccepted: form.setTitle(text.trim())   // which ends the Loader
+        onCancelled: typing.active = false
+    }
+}
+// typing.active = true; typing.item.begin("the text so far")
+```
+
+- Inside a `LayerStack` page, give the Loader a parent above the stack. The
+  stack takes the touches along its left edge for the back swipe.
+- Ending the Loader also ends the running handler, so make it the last thing
+  the handler does.
+- `KeyboardState.open` is true while a keyboard is on screen. The shell's
+  compositor leaves edge swipes to the keys then.
+
+A key is typed when the finger lifts, and a bubble shows it above the finger.
+Nothing runs while no finger is down; the only `Timer` repeats backspace while
+it is held.
+
+The words are in `KeyboardWords.js`: 20,000, the most used first, made by
+`tools/make-words.py`, which names its sources. The ranking comes from
+[FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0).
+They are only loaded for `text`, in the background, and nothing that is typed
+is stored or leaves the watch.
+
+## Live pushes
+
 When live-pushing a rebuilt `.so` or QML file to a watch (without reflashing),
 delete the compiled-QML caches. Image files carry a fixed timestamp, so Qt trusts
 the older cache and keeps showing the previous UI. The data-safe archive excludes

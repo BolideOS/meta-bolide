@@ -9,7 +9,7 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=84dcc94da3adb52b53ae4fa38fe49e5d"
 
 # Local builds can still use EXTERNALSRC (local.conf).
 SRC_URI = "git://github.com/BolideOS/bolide-music.git;protocol=https;branch=main"
-SRCREV = "a92b9f0920e1ff28dae3a783c419f3361e201582"
+SRCREV = "b26ff8a210b4f1f710a4d54fcd75226e81d07a0a"
 PV = "0.1+git${SRCPV}"
 
 require ../bolide-app.inc
