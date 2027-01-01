@@ -1,0 +1,279 @@
+From 9ca6009a31b2e1788ca1128c04c35cbab4841574 Mon Sep 17 00:00:00 2001
+From: KonTy <9524513+KonTy@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:57:03 -0800
+Subject: [PATCH] Show which days an alarm repeats and when it rings next
+
+The list printed "M T W T F S S" with the chosen days in bold, so an alarm
+for Tuesday read like one for Thursday and never rang on the day expected.
+Name the days, show the day of the next ring there and in the day picker,
+and make the chosen days stand out in the picker.
+
+Upstream-Status: Pending
+---
+ alarmclock/AlarmDays.js           | 17 +++++++
+ alarmclock/AlarmListItem.qml      | 78 ++++++++++++++-----------------
+ alarmclock/DayButton.qml          |  7 +--
+ alarmclock/DaysSelectorDialog.qml | 27 +++++++----
+ alarmclock/NextRingLabel.qml      | 30 ++++++++++++
+ alarmclock/resources.qrc          |  2 +
+ 6 files changed, 105 insertions(+), 56 deletions(-)
+ create mode 100644 alarmclock/AlarmDays.js
+ create mode 100644 alarmclock/NextRingLabel.qml
+
+diff --git a/alarmclock/AlarmDays.js b/alarmclock/AlarmDays.js
+new file mode 100644
+index 0000000..f888e59
+--- /dev/null
++++ b/alarmclock/AlarmDays.js
+@@ -0,0 +1,17 @@
++.pragma library
++
++// The letters of Alarm.daysOfWeek in the order of Date.getDay().
++var letters = "SmtwTfs"
++
++// Calendar days from now to the next ring: 0 is today, 7 a weekly alarm that
++// has already rung today, -1 never.
++function daysUntilRing(now, hour, minute, days) {
++    for (var offset = 0; offset <= 7; offset++) {
++        var ring = new Date(now.getFullYear(), now.getMonth(),
++                            now.getDate() + offset, hour, minute)
++        if (ring > now && (days === ""
++                || days.indexOf(letters.charAt(ring.getDay())) >= 0))
++            return offset
++    }
++    return -1
++}
+diff --git a/alarmclock/AlarmListItem.qml b/alarmclock/AlarmListItem.qml
+index 196493d..7fd62e9 100644
+--- a/alarmclock/AlarmListItem.qml
++++ b/alarmclock/AlarmListItem.qml
+@@ -54,38 +54,13 @@ Item {
+         //% "Every day"
+         else if (days === "mtwTfsS") return qsTrId("id-every-day");
+         else {
+-            var returnString = "";
+-            var boldLetterOpening = "<b style=\"color:white;\">";
+-            var boldLetterClosing = "</b>"
+-            if (days.indexOf("m") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(1, Locale.ShortFormat)[0] + " ";
+-            if (days.indexOf("m") >= 0) returnString += boldLetterClosing
+-
+-            if (days.indexOf("t") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(2, Locale.ShortFormat)[0] + " ";
+-            if (days.indexOf("t") >= 0) returnString += boldLetterClosing
+-
+-            if (days.indexOf("w") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(3, Locale.ShortFormat)[0] + " ";
+-            if (days.indexOf("w") >= 0) returnString += boldLetterClosing
+-
+-            if (days.indexOf("T") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(4, Locale.ShortFormat)[0] + " ";
+-            if (days.indexOf("T") >= 0) returnString += boldLetterClosing
+-
+-            if (days.indexOf("f") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(5, Locale.ShortFormat)[0] + " ";
+-            if (days.indexOf("f") >= 0) returnString += boldLetterClosing
+-
+-            if (days.indexOf("s") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(6, Locale.ShortFormat)[0] + " ";
+-            if (days.indexOf("s") >= 0) returnString += boldLetterClosing
+-
+-            if (days.indexOf("S") >= 0) returnString += boldLetterOpening
+-            returnString += Qt.locale().dayName(7, Locale.ShortFormat)[0];
+-            if (days.indexOf("S") >= 0) returnString += boldLetterClosing
+-
+-            return returnString;
++            // Initials alone cannot tell Tuesday from Thursday.
++            var names = []
++            var letters = "mtwTfsS"
++            for (var i = 0; i < letters.length; i++)
++                if (days.indexOf(letters.charAt(i)) >= 0)
++                    names.push(Qt.locale().dayName(i + 1, Locale.ShortFormat))
++            return names.join(", ")
+         }
+     }
+ 
+@@ -130,21 +105,38 @@ Item {
+             }
+         }
+ 
+-        Label {
+-            id: enabledDays
+-            textFormat: Text.RichText
+-            text: !isLastPage ? parseDays(alarm.daysOfWeek) : ""
+-            opacity: enableSwitch.checked ? 0.8 : 0.5
+-            anchors.bottom: enableSwitch.bottom
++        Column {
++            id: repetition
++            anchors.top: time.bottom
+             anchors.left: parent.left
+             anchors.leftMargin: Dims.w(10)
+-            height: contentHeight
+-            width: Dims.w(50)
+ 
+-            MouseArea {
+-                anchors.fill: parent
+-                onClicked: daysEditClicked(alarm)
++            Label {
++                width: Dims.w(50)
++                text: !isLastPage ? parseDays(alarm.daysOfWeek) : ""
++                opacity: enableSwitch.checked ? 1.0 : 0.7
++                wrapMode: Text.WordWrap
+             }
++
++            NextRingLabel {
++                visible: enableSwitch.checked
++                width: Dims.w(80)
++                hour: !isLastPage ? alarm.hour : 0
++                minute: !isLastPage ? alarm.minute : 0
++                days: !isLastPage ? alarm.daysOfWeek : ""
++                opacity: 0.8
++            }
++
++            Label {
++                visible: !enableSwitch.checked
++                text: qsTr("Off")
++                opacity: 0.7
++            }
++        }
++
++        MouseArea {
++            anchors.fill: repetition
++            onClicked: daysEditClicked(alarm)
+         }
+ 
+         Switch {
+diff --git a/alarmclock/DayButton.qml b/alarmclock/DayButton.qml
+index 0f8821f..ae7661a 100644
+--- a/alarmclock/DayButton.qml
++++ b/alarmclock/DayButton.qml
+@@ -27,15 +27,16 @@ Item {
+     Rectangle {
+         anchors.margins: Dims.l(1)
+         anchors.fill: parent
+-        color: "#333"
+-        opacity: checked ? 0.7 : 0.2
++        color: checked ? "white" : "#333"
++        opacity: checked ? 1.0 : 0.4
+         radius: width/2
+     }
+ 
+     Label {
+         text: Qt.locale().dayName(day, Locale.ShortFormat)
+         font.pixelSize: UiScale.textPx(parent.height*0.3)
+-        opacity: checked ? 1.0 : 0.4
++        color: checked ? "black" : "white"
++        opacity: checked ? 1.0 : 0.7
+         anchors.fill: parent
+         verticalAlignment: Text.AlignVCenter
+         horizontalAlignment: Text.AlignHCenter
+diff --git a/alarmclock/DaysSelectorDialog.qml b/alarmclock/DaysSelectorDialog.qml
+index 0310327..2dcb476 100644
+--- a/alarmclock/DaysSelectorDialog.qml
++++ b/alarmclock/DaysSelectorDialog.qml
+@@ -29,6 +29,13 @@ Item {
+     property var pop
+     property var popTimePicker
+     property bool saved: false
++    readonly property string selectedDays: (buttonDayMon.checked ? "m" : "")
++        + (buttonDayTue.checked ? "t" : "")
++        + (buttonDayWed.checked ? "w" : "")
++        + (buttonDayThu.checked ? "T" : "")
++        + (buttonDayFri.checked ? "f" : "")
++        + (buttonDaySat.checked ? "s" : "")
++        + (buttonDaySun.checked ? "S" : "")
+ 
+     PageHeader {
+         //% "Repetition"
+@@ -59,6 +66,15 @@ Item {
+         DayButton { id: buttonDaySun; day: 7; checked: false; width: secondDaysRow.height; height: secondDaysRow.height }
+     }
+ 
++    NextRingLabel {
++        anchors.top: secondDaysRow.bottom
++        anchors.topMargin: Dims.h(1)
++        anchors.horizontalCenter: parent.horizontalCenter
++        hour: isNewAlarm ? newAlarmHour : alarmObject.hour
++        minute: isNewAlarm ? newAlarmMinute : alarmObject.minute
++        days: selectedDays
++    }
++
+     IconButton {
+         iconName: !isNewAlarm ? "ios-checkmark-circle-outline" : "ios-add-circle-outline"
+         anchors { 
+@@ -68,15 +84,6 @@ Item {
+         }
+ 
+         onClicked: {
+-            var daysString = "";
+-            if(buttonDayMon.checked) daysString = "m"
+-            if(buttonDayTue.checked) daysString = daysString + "t"
+-            if(buttonDayWed.checked) daysString = daysString + "w"
+-            if(buttonDayThu.checked) daysString = daysString + "T"
+-            if(buttonDayFri.checked) daysString = daysString + "f"
+-            if(buttonDaySat.checked) daysString = daysString + "s"
+-            if(buttonDaySun.checked) daysString = daysString + "S"
+-
+             var alarm = alarmObject;
+             if(isNewAlarm) {
+                 alarm = alarmModel.createAlarm();
+@@ -85,7 +92,7 @@ Item {
+                 alarm.title = "";
+             }
+ 
+-            alarm.daysOfWeek = daysString;
++            alarm.daysOfWeek = selectedDays;
+             alarm.maximalTimeoutSnoozeCount = 2; //autosnooze twice, cancel after third ring
+             alarm.enabled = true;
+ 
+diff --git a/alarmclock/NextRingLabel.qml b/alarmclock/NextRingLabel.qml
+new file mode 100644
+index 0000000..14a70d6
+--- /dev/null
++++ b/alarmclock/NextRingLabel.qml
+@@ -0,0 +1,30 @@
++import QtQuick 2.9
++import org.asteroid.controls 1.0
++import "AlarmDays.js" as AlarmDays
++
++// The day an alarm rings next, so a wrong repetition is noticed in time.
++Label {
++    property int hour: 0
++    property int minute: 0
++    property string days: ""
++    property date now: new Date()
++
++    text: {
++        var offset = AlarmDays.daysUntilRing(now, hour, minute, days)
++        if (offset < 0)
++            return ""
++        if (offset === 0)
++            return qsTr("Rings today")
++        if (offset === 1)
++            return qsTr("Rings tomorrow")
++        if (offset === 7)
++            return qsTr("Rings in a week")
++        return qsTr("Rings %1").arg(Qt.locale().dayName((now.getDay() + offset) % 7, Locale.LongFormat))
++    }
++
++    // The app stays cached, possibly past a ring or midnight.
++    Connections {
++        target: Qt.application
++        function onStateChanged() { now = new Date() }
++    }
++}
+diff --git a/alarmclock/resources.qrc b/alarmclock/resources.qrc
+index d89dc63..45179ad 100644
+--- a/alarmclock/resources.qrc
++++ b/alarmclock/resources.qrc
+@@ -5,5 +5,7 @@
+         <file>TimePickerDialog.qml</file>
+         <file>DaysSelectorDialog.qml</file>
+         <file>AlarmListItem.qml</file>
++        <file>AlarmDays.js</file>
++        <file>NextRingLabel.qml</file>
+     </qresource>
+ </RCC>
+-- 
+2.56.1
+

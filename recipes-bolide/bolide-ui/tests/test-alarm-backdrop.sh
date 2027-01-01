@@ -60,7 +60,10 @@ grep -Fq 'WallpaperBackdrop {' "$app/main.qml"
 ! grep -Fq 'deleteAlarm()' "$app/AlarmListItem.qml"
 grep -Fq 'RemorseTimer {' "$app/main.qml"
 
-for name in wallpaper-backdrop quiet-chime app-backdrop delete-undo; do
+cp "$BASE/tests/tst_alarm_days.qml" "$app/"
+QT_QPA_PLATFORM=offscreen qmltestrunner -input "$app/tst_alarm_days.qml"
+
+for name in wallpaper-backdrop quiet-chime app-backdrop delete-undo clear-days; do
     printf '%s\n' "${series[@]}" |
         grep -Fxq "asteroid-alarmclock-$name.patch"
 done
