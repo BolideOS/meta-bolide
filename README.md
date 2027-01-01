@@ -498,6 +498,12 @@ example by Wi-Fi, is not waited for again. Each of Wi-Fi and Bluetooth releases
 the reference only when the other consumer (the `wlan` module or the BT HAL)
 is no longer present, after finishing its own teardown.
 
+Before the HAL starts, `bolide-bt-address` settles the watch's Bluetooth
+address. It is kept in `/persist/bdaddr.txt`, which survives a reflash: the
+one in use when the file is first written, else one derived from the serial
+number. Delete the file, and the property
+`persist.vendor.service.bdroid.bdaddr`, to get a new one.
+
 `OFFLINE` proves the kernel reference-counted PIL shutdown path completed, but
 the source still intentionally leaves Wi-Fi/audio/modem `degraded` by default. The
 empty `BOLIDE_WCNSS_PIL_COLLAPSE_FILES` and
@@ -530,6 +536,7 @@ Run the service policy branch tests with:
 
 ```bash
 sh recipes-bolide/bolide-power-config/tests/test-subsystemctl.sh
+sh recipes-bolide/bolide-power-config/tests/test-bt-address.sh
 sh recipes-bolide/bolide-power-config/tests/test-suspend-helper.sh
 sh recipes-bolide/bolide-power-config/tests/test-kernel-power-candidates.sh
 ```
