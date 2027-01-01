@@ -49,12 +49,15 @@ reset()
         >"$FAKE_DIR/show"
 }
 
-# check <expected exit> <description>
+# check <expected exit> <description> [address...]
 check()
 {
+    expected=$1
+    what=$2
+    shift 2
     rc=0
-    sh "$SCRIPT" || rc=$?
-    [ "$rc" -eq "$1" ] || fail "$2: exit $rc, expected $1"
+    sh "$SCRIPT" "$@" || rc=$?
+    [ "$rc" -eq "$expected" ] || fail "$what: exit $rc, expected $expected"
 }
 
 reset
@@ -63,6 +66,18 @@ check 1 "powered, nothing connected, not discovering"
 reset
 printf 'Device C8:24:78:B6:4D:20 Edifier W820NB Plus\n' >"$FAKE_DIR/connected"
 check 0 "a device is connected"
+
+PHONE=AA:AA:AA:AA:AA:01
+PHONE2=AA:AA:AA:AA:AA:02
+reset
+printf 'Device %s Phone\n' "$PHONE" >"$FAKE_DIR/connected"
+check 1 "a sync phone does not count" "$PHONE" "$PHONE2"
+check 0 "another phone does" "$PHONE2"
+printf 'Device %s Phone\nDevice %s Other phone\n' "$PHONE" "$PHONE2" \
+    >"$FAKE_DIR/connected"
+check 1 "nor do two" "$PHONE" "$PHONE2"
+printf 'Device C8:24:78:B6:4D:20 Edifier W820NB Plus\n' >>"$FAKE_DIR/connected"
+check 0 "headphones next to them do" "$PHONE" "$PHONE2"
 
 reset
 printf 'Controller 22:22:11:E8:CA:22 (public)\n\tPowered: yes\n\tDiscovering: yes\n' \
