@@ -12,7 +12,7 @@ import org.bolide.ui 1.0
 //       active: false
 //       sourceComponent: Keyboard {
 //           placeholder: "Title"
-//           onAccepted: ...       // Done: take `text`
+//           onAccepted: ...       // Done, or a quick swipe down: take `text`
 //           onCancelled: ...      // Cancel, or a quick swipe to the right
 //       }
 //   }
@@ -24,14 +24,15 @@ import org.bolide.ui 1.0
 //
 // With bolide-dictation installed, sentences and searches can be spoken: the
 // microphone key covers the keys with a KeyboardVoice until the phrase is
-// written down.
+// written down. A spoken search that finds something is accepted at once.
 Rectangle {
     id: board
 
     objectName: "keyboard"
 
     // "text": sentences; words, and the `phrases` of the caller, are offered.
-    // "search": the caller offers `choices` for the text.
+    // "search": the caller offers `choices` for the text, and lists all of them
+    // once it is accepted.
     // "password": every character as it is typed, and nothing offered.
     // "digits": a number.
     property string mode: "text"
@@ -41,6 +42,8 @@ Rectangle {
     property string placeholder: ""
     property string cancelText: "Cancel"
     property string doneText: "Done"
+    // Instead of `doneText` while there are more choices than are offered.
+    property string allText: "See all"
     property bool canAccept: true
     // What is found for the text, best first: [{ text, detail }]
     property var choices: []
@@ -199,6 +202,15 @@ Rectangle {
             voice.active = false
         else
             cancelled()
+    }
+
+    // A swipe down. Where nothing is offered, Done sends a password or a code,
+    // which takes a tap on it.
+    function hide() {
+        if (voice.active)
+            voice.active = false
+        else if (canAccept)
+            accepted()
     }
 
     function shown(key) {
@@ -393,7 +405,9 @@ Rectangle {
     Repeater {
         model: [
             { part: "cancel", text: board.cancelText },
-            { part: "done", text: board.doneText }
+            { part: "done", text: board.mode === "search"
+                && board.choices.length > board.chips.length
+                ? board.allText : board.doneText }
         ]
 
         Text {
@@ -640,6 +654,8 @@ Rectangle {
         function onSaid(phrase) {
             board.say(phrase)
             voice.active = false
+            if (board.mode === "search" && board.chips.length && board.canAccept)
+                board.accepted()
         }
         function onClosed() { voice.active = false }
     }
@@ -711,10 +727,14 @@ Rectangle {
             var index = board.pressedIndex
             board.release()
             var across = mouse.x - startX
-            if (startPart !== "line" && across > width * 0.4
-                    && Math.abs(mouse.y - startY) < across * 0.4
-                    && Date.now() - startedAt < 400)
+            var down = mouse.y - startY
+            var quick = Date.now() - startedAt < 400
+            if (quick && startPart !== "line" && across > width * 0.4
+                    && Math.abs(down) < across * 0.4)
                 board.back()
+            else if (quick && board.offers && down > height * 0.4
+                    && Math.abs(across) < down * 0.4)
+                board.hide()
             else if (part === "voice")
                 voice.item.tap()
             else if (part === "key" && index >= 0)

@@ -57,6 +57,12 @@ between Space and 123. It opens `KeyboardVoice` over the keys, listens to one
 phrase and types it at the caret; in a search it replaces the text. Without the
 package the key is not there. The caller has nothing to do for it.
 
+A quick swipe to the right is Cancel. In `text` and `search` a quick swipe down
+is Done; a password or a code is only sent by a tap. In a search the caller
+lists everything found once it is accepted, for picking one or several: give
+`choices` at least three entries when there are more than two, and Done says
+"See all". A spoken search that finds something is accepted at once.
+
 - Inside a `LayerStack` page, give the Loader a parent above the stack. The
   stack takes the touches along its left edge for the back swipe.
 - Ending the Loader also ends the running handler, so make it the last thing

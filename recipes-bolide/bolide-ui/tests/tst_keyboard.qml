@@ -188,6 +188,7 @@ Item {
             var bar = board.layout.bar
             mousePress(board, board.width - 20, bar.y + 10)
             mouseMove(board, board.width - 20, board.layout.keysTop + 60)
+            wait(420)
             mouseRelease(board, board.width - 20, board.layout.keysTop + 60)
             compare(accepted.count, 0)
             compare(board.text, "abc")
@@ -237,6 +238,36 @@ Item {
             mouseRelease(board, 260, 260)
             compare(cancelled.count, 2)
             compare(board.text, "abc")
+        }
+
+        function swipeDown(x, from) {
+            mousePress(board, x, from)
+            mouseMove(board, x + 5, from + 80)
+            mouseMove(board, x + 10, from + 170)
+            mouseRelease(board, x + 10, from + 170)
+        }
+
+        function test_swipe_down_data() {
+            return [
+                { tag: "text, from the line", mode: "text", from: 70, hides: 1 },
+                { tag: "search, from a key", mode: "search", from: 150, hides: 1 },
+                { tag: "password", mode: "password", from: 150, hides: 0 },
+                { tag: "digits", mode: "digits", from: 150, hides: 0 }
+            ]
+        }
+
+        function test_swipe_down(data) {
+            open(false, { mode: data.mode }, "12")
+            swipeDown(60, data.from)
+            compare(accepted.count, data.hides)
+            compare(cancelled.count, 0)
+            if (!data.hides)
+                return
+            compare(board.text, "12")
+            board.canAccept = false
+            swipeDown(60, data.from)
+            compare(accepted.count, 1)
+            compare(board.text, "12")
         }
 
         function test_words_are_offered() {
@@ -292,6 +323,9 @@ Item {
             compare(chosen.count, 1)
             compare(chosen.signalArguments[0][0], 1)
             compare(board.text, "")
+            compare(findChild(board, "keyboard_done").text, "See all")
+            board.choices = board.choices.slice(0, 2)
+            compare(findChild(board, "keyboard_done").text, "Done")
         }
 
         // ---- Speaking ----
@@ -339,6 +373,21 @@ Item {
             open(true, { mode: "search" }, "Lon")
             say("Portland, Oregon.")
             compare(board.text, "Portland, Oregon")
+            compare(accepted.count, 0)
+            // What is found is shown without another tap.
+            board.choices = [{ text: "Portland", detail: "Oregon" }]
+            say("Portland.")
+            compare(board.text, "Portland")
+            compare(accepted.count, 1)
+        }
+
+        function test_swipe_down_stops_speaking() {
+            open(false, {}, "Buy")
+            tap("voice")
+            swipeDown(160, 150)
+            tryVerify(function() { return !voice() })
+            compare(accepted.count, 0)
+            compare(board.text, "Buy")
         }
 
         function test_speaking_step_by_step() {
