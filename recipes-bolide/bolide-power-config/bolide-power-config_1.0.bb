@@ -43,6 +43,7 @@ SRC_URI = " \
     file://bolide-alarm.wav \
     file://gen-alarm-tone.py \
     file://99-power.conf \
+    file://50-no-core-dumps.conf \
     file://20-bolide-audio-autoload.conf \
 "
 
@@ -95,6 +96,11 @@ do_install() {
 
     install -d ${D}${sysconfdir}/sysctl.d
     install -m 0644 ${UNPACKDIR}/99-power.conf ${D}${sysconfdir}/sysctl.d/
+
+    for manager in system user; do
+        install -d ${D}${systemd_unitdir}/$manager.conf.d
+        install -m 0644 ${UNPACKDIR}/50-no-core-dumps.conf ${D}${systemd_unitdir}/$manager.conf.d/
+    done
 
     install -d ${D}${sysconfdir}/modprobe.d
     install -m 0644 ${UNPACKDIR}/20-bolide-audio-autoload.conf \
@@ -226,6 +232,8 @@ FILES:${PN} = " \
     ${sysconfdir}/systemd/system/ \
     ${sysconfdir}/systemd/user/ \
     ${systemd_unitdir}/user-preset/ \
+    ${systemd_unitdir}/system.conf.d/ \
+    ${systemd_unitdir}/user.conf.d/ \
 "
 
 CONFFILES:${PN} = " \
