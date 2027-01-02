@@ -36,6 +36,7 @@ snapshot() {
     pjson GetBandSchedule | bandjson > $1/band
     pjson GetHealthSettings > $1/health
     pjson GetWorkoutProfiles > $1/workouts
+    pjson GetButtons | sed -n 's/.*"action":"\([^"]*\)","code":750.*/\1/p' > $1/button
     pcall GetChargeLimitEnabled > $1/limit-on
     pcall GetChargeLimitPercent > $1/limit
     pcall GetDisplayTimeoutMs > $1/timeout
@@ -73,6 +74,8 @@ volume() {
 mainvolume() { user "dbus-send --peer=$1 --print-reply=literal /com/meego/mainvolume2 org.freedesktop.DBus.Properties.$2 string:com.Meego.MainVolume2 string:$3 $4" 2>/dev/null | grep -o 'uint32 [0-9]*' | cut -d' ' -f2 | grep . || [ $2 = Set ]; }
 saved() { sed -n "s,^$1|,,p" $SAVED/keys; }
 putkey() { v=$(saved $1); if [ -n "$v" ]; then dset $1 "$v"; else user "dconf reset $1"; fi; }
+setbutton() { pcall SetButtonAction is 750 "$1" | grep -q true; }
+putbutton() { setbutton "$(cat $SAVED/button)"; }
 
 # Puts back what save() read. Safe to call twice, and after an abort.
 restore() {
@@ -84,6 +87,7 @@ restore() {
     [ "$(pjson GetActiveProfile)" = "$(cat $SAVED/profile)" ] || pcall SetActiveProfile s "$(cat $SAVED/profile)" >/dev/null
     pcall SetBandSchedule s "$(cat $SAVED/band)" >/dev/null
     pcall SetHealthSettings s "$(cat $SAVED/health)" >/dev/null
+    putbutton
     pcall SetChargeLimitPercent $(cat $SAVED/limit) >/dev/null
     pcall SetChargeLimitEnabled $(cat $SAVED/limit-on) >/dev/null
     pcall SetDisplayTimeoutMs $(cat $SAVED/timeout) >/dev/null
@@ -372,6 +376,24 @@ t_brightness() {
     level $(cat $SAVED/level) >/dev/null; soff
 }
 
+press() { $G button 750; sleep "${1:-1.2}"; }
+# The bottom button, KEY_STEM_1.
+t_button() {
+    setbutton today || { fail "no button 750"; return; }
+    dset /desktop/bolide/swipe-pages "'events,notifications'"
+    for v in today:1,0 notifications:-1,0 launcher:0,1; do
+        setbutton ${v%%:*}; soff; mark; s=$(now); $G button 750 & r=$!
+        waitpanel on >/dev/null; below "button ${v%%:*} to lit" $(($(now) - s)) 1000; wait $r; sleep 1.2
+        a=$(panel); press; b=$(panel); press; c=$(panel)
+        same "button ${v%%:*} from dark, again and again" "${v#*:} 0,0 ${v#*:}" "$a $b $c"
+    done
+    setbutton today; soff; son 2; page display; mark; press 2
+    same "button over Settings" 1,0 "$(panel)"
+    setbutton screen; press; panelon && fail "button did not turn the screen off" || pass "button turns the screen off"
+    setbutton none; press 2; panelon && fail "the button for nothing lit the screen" || pass "the button for nothing"
+    putbutton; putkey /desktop/bolide/swipe-pages; soff
+}
+
 # Notifications, events and Start workout, one swipe from the watch face.
 t_swipepages() {
     for v in "'events,notifications'" "'workout,notifications'" "'events,workout'"; do
@@ -470,7 +492,7 @@ wbusy && ! ours && { echo "FAIL a workout is running"; exit 1; }
 [ ! -s $SAVED/keys ] || { echo "INFO putting back the settings of an earlier run"; finish; [ $fails -eq 0 ] || exit 1; }
 guard
 save; logstart
-[ $# -gt 0 ] || set -- services screen brightness settings launchers faces quickpanel pickers swipepages apps stayon dictation services
+[ $# -gt 0 ] || set -- services screen brightness settings launchers faces quickpanel pickers swipepages button apps stayon dictation services
 for t in "$@"; do echo "== $t"; t_$t; done
 same "brightness unchanged" "$(cat $SAVED/level)" "$(level)"
 finish; soff

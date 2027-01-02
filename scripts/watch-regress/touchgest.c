@@ -1,6 +1,7 @@
 /* Bench probe: inject a tap/swipe/long-press on the Beluga touchscreen.
  * usage: touchgest X1 Y1 X2 Y2 DURATION_MS [HOLD_END_MS]
- *        touchgest watch     wait for a real finger or button, then exit
+ *        touchgest watch         wait for a real finger or button, then exit
+ *        touchgest button CODE   press and release the PMIC button CODE
  * Coordinates are panel pixels (x 0-319, y 0-359). Equal start and end
  * points make a tap (short DURATION_MS) or a long press (long HOLD_END_MS). */
 #include <fcntl.h>
@@ -13,6 +14,8 @@
 
 /* Marks our own touches, so that "watch" can tell them from a finger. */
 #define TRACKING_ID 88
+/* Exists while "button" presses, for the same reason. */
+#define OWN_PRESS "/tmp/watch-regress-press"
 
 static int fd;
 
@@ -55,7 +58,8 @@ static int watch(void)
                 perror(nodes[i]);
                 return 1;
             }
-            if (e.type == EV_KEY && e.code != BTN_TOUCH)
+            if (e.type == EV_KEY && e.code != BTN_TOUCH
+                && access(OWN_PRESS, F_OK))
                 return 0;
             if (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID
                 && e.value >= 0 && e.value != TRACKING_ID)
@@ -66,10 +70,29 @@ static int watch(void)
     return 1;
 }
 
+static int button(int code)
+{
+    int own = open(OWN_PRESS, O_CREAT | O_WRONLY, 0600);
+
+    if (own >= 0)
+        close(own);
+    fd = open("/dev/input/event0", O_RDWR);
+    if (fd < 0) { perror("open"); return 1; }
+    for (int down = 1; down >= 0; --down) {
+        ev(EV_KEY, code, down);
+        ev(EV_SYN, SYN_REPORT, 0);
+        usleep(80000);
+    }
+    unlink(OWN_PRESS);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "watch"))
         return watch();
+    if (argc == 3 && !strcmp(argv[1], "button"))
+        return button(atoi(argv[2]));
     if (argc < 6) {
         fprintf(stderr, "usage: %s X1 Y1 X2 Y2 DURATION_MS [HOLD_END_MS]\n",
                 argv[0]);
