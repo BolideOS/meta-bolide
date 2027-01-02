@@ -170,7 +170,11 @@ for arg do unit=$arg; done
 
 case "$command:$unit" in
     show:user@1000.service)
-        cat "$TEST_ROOT/user.state"
+        if [ "${TEST_USER_RELOADING:-0}" -eq 1 ]; then
+            sed 's/^active$/reloading/' "$TEST_ROOT/user.state"
+        else
+            cat "$TEST_ROOT/user.state"
+        fi
         ;;
     is-active:user@1000.service)
         [ "$(cat "$TEST_ROOT/user.state")" = active ]
@@ -1105,6 +1109,22 @@ new_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
 assert_absent "$BOLIDE_USER_STATE_DIR/stop.lock"
 assert_absent "$BOLIDE_USER_VAR_DIR/stop-in-progress"
 echo off > "$TMP/display.state"
+
+# A user manager that is rereading its unit files is running: the transaction
+# completes and the session is not restarted.
+echo compat > "$TMP/var/mode"
+write_week_request
+restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+TEST_USER_RELOADING=1 sh "$CONTROLLER" consume-request
+assert_file "$TMP/var/mode" week
+new_restart_count=$(grep -c '^restart-user$' "$TMP/systemctl.log" || true)
+[ "$new_restart_count" -eq "$restart_count" ] ||
+    {
+        echo "a reloading user manager was restarted" >&2
+        exit 1
+    }
+echo compat > "$TMP/var/mode"
+rm -f "$BOLIDE_USER_STATE_DIR/timed-loss.expected"
 
 # A fully exhausted retry budget reaches emergency ADB/display fallback before
 # the systemd stop timeout can terminate the transaction.

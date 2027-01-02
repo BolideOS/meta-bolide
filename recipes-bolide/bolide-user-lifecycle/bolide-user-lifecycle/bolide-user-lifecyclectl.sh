@@ -122,8 +122,12 @@ write_mode()
 
 read_user_state()
 {
-    "$SYSTEMCTL_BIN" show -p ActiveState --value "$USER_UNIT" 2>/dev/null ||
-        printf 'unknown\n'
+    local state
+    state=$("$SYSTEMCTL_BIN" show -p ActiveState --value "$USER_UNIT" 2>/dev/null) ||
+        state=unknown
+    # A user manager that is rereading its unit files is running.
+    [ "$state" != reloading ] || state=active
+    printf '%s\n' "$state"
 }
 
 wait_unit_terminal()
