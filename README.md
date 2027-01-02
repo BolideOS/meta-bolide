@@ -73,6 +73,11 @@ deleted on the watch, by holding it in the wallpaper picker, moves to `deleted/`
 in the folder the next time, so it stays gone. `--check` only checks the pictures.
 The script makes the picker previews itself.
 
+## Film the watch screen
+
+`scripts/watch-record/` makes a smooth mp4 of the watch screen for demos; see
+its README.
+
 Every picture must be exactly 512x512 pixels (JPEG, PNG or WebP). That is enough
 for the largest screen AsteroidOS supports (480x480) and the part that moves on
 a swipe. With a wrong size, an unreadable file or an empty folder the script stops
