@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BolideOS <noreply@bolideos.org>
+Date: Sat, 2 Jan 2027 04:30:00 -0800
+Subject: [PATCH] [mkcal] Load clock time and all day events of the whole day
+
+Clock time events and all day events are stored as if their time was UTC,
+but load(start, end) compares them with the real UTC time of the local
+midnight. West of UTC the events of the first hours of the day were not
+loaded (before 08:00 in California), east of UTC those of the last hours.
+
+Upstream-Status: Pending
+
+---
+ src/sqlitestorage.cpp | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/src/sqlitestorage.cpp b/src/sqlitestorage.cpp
+index b3607b0..13b8b1f 100644
+--- a/src/sqlitestorage.cpp
++++ b/src/sqlitestorage.cpp
+@@ -139,6 +139,17 @@ public:
+     bool mIsLoading;
+     bool mIsSaved;
+ 
++    // Clock time and all day dates are stored as if they were UTC, the others
++    // as the actual moment. Open the range enough to match both kinds.
++    qint64 rangeStart(const QDateTime &dt) const
++    {
++        return qMin(mFormat->toOriginTime(dt), mFormat->toLocalOriginTime(dt));
++    }
++    qint64 rangeEnd(const QDateTime &dt) const
++    {
++        return qMax(mFormat->toOriginTime(dt), mFormat->toLocalOriginTime(dt));
++    }
++
+     bool addIncidence(const Incidence::Ptr &incidence, const QString &notebookUid);
+     int loadIncidences(sqlite3_stmt *stmt1,
+                        int limit = -1, QDateTime *last = NULL, bool useDate = false,
+@@ -475,8 +486,8 @@ bool SqliteStorage::load(const QDate &start, const QDate &end)
+             query1 = SELECT_COMPONENTS_BY_DATE_BOTH;
+             qsize1 = sizeof(SELECT_COMPONENTS_BY_DATE_BOTH);
+             SL3_prepare_v2(d->mDatabase, query1, qsize1, &stmt1, NULL);
+-            secsStart = d->mFormat->toOriginTime(loadStart);
+-            secsEnd = d->mFormat->toOriginTime(loadEnd);
++            secsStart = d->rangeStart(loadStart);
++            secsEnd = d->rangeEnd(loadEnd);
+             SL3_bind_int64(stmt1, index, secsEnd);
+             SL3_bind_int64(stmt1, index, secsStart);
+             SL3_bind_int64(stmt1, index, secsStart);
+@@ -484,14 +495,14 @@ bool SqliteStorage::load(const QDate &start, const QDate &end)
+             query1 = SELECT_COMPONENTS_BY_DATE_START;
+             qsize1 = sizeof(SELECT_COMPONENTS_BY_DATE_START);
+             SL3_prepare_v2(d->mDatabase, query1, qsize1, &stmt1, NULL);
+-            secsStart = d->mFormat->toOriginTime(loadStart);
++            secsStart = d->rangeStart(loadStart);
+             SL3_bind_int64(stmt1, index, secsStart);
+             SL3_bind_int64(stmt1, index, secsStart);
+         } else if (loadEnd.isValid()) {
+             query1 = SELECT_COMPONENTS_BY_DATE_END;
+             qsize1 = sizeof(SELECT_COMPONENTS_BY_DATE_END);
+             SL3_prepare_v2(d->mDatabase, query1, qsize1, &stmt1, NULL);
+-            secsEnd = d->mFormat->toOriginTime(loadEnd);
++            secsEnd = d->rangeEnd(loadEnd);
+             SL3_bind_int64(stmt1, index, secsEnd);
+         } else {
+             query1 = SELECT_COMPONENTS_ALL;
