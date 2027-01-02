@@ -49,9 +49,10 @@ service vendor.bluetooth-1-0 /vendor/bin/hw/android.hardware.bluetooth@1.0-servi
     oneshot
     disabled
 
+# No oneshot: the sensor HAL exits when a second client polls it, which is how
+# a restarted sensorfwd recovers, and it counts on init to start it again.
 service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors@1.0-service
     class hal
-    oneshot
     disabled
 
 service gnss_service_becurx /vendor/bin/hw/android.hardware.gnss@1.0-service.cxd5603
