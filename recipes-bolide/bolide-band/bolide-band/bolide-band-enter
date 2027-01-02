@@ -402,7 +402,8 @@ BAND_WHY=
 WAKE_EPOCH=0
 BAND_REASON=
 BAND_HR=
-BAND_HRM=
+BAND_TILT=
+BAND_OFFM=
 umask 022
 band_num() { case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 10 ]; }
 band_wait() { # keep waiting until 60 s past the alarm (never less than 240 s) before rolling back
@@ -420,7 +421,7 @@ band_request() { # consume (single use) and validate the request; sets WAKE_EPOC
   if [ -L "$rq" ] || [ ! -f "$rq" ]; then rm -rf "$rq"; BAND_WHY=request-malformed; return 1; fi
   rsz=$(wc -c < "$rq" 2>/dev/null); rsz=$((rsz + 0))
   if [ "$rsz" -gt 512 ]; then rm -f "$rq"; BAND_WHY=request-malformed; return 1; fi
-  riss=; rexp=; rwa=; rrsn=; rhr=; rseen=; rbad=0
+  riss=; rexp=; rwa=; rrsn=; rhr=; rtilt=; rseen=; rbad=0
   while IFS= read -r rline || [ -n "$rline" ]; do
     [ -n "$rline" ] || continue
     case "$rline" in *=*) ;; *) rbad=1; continue ;; esac
@@ -433,6 +434,7 @@ band_request() { # consume (single use) and validate the request; sets WAKE_EPOC
       wake_epoch) rwa=$rv ;;
       reason) rrsn=$rv ;;
       hr) rhr=$rv ;;
+      tilt) rtilt=$rv ;;
       *) rbad=1 ;;
     esac
   done < "$rq"
@@ -440,7 +442,7 @@ band_request() { # consume (single use) and validate the request; sets WAKE_EPOC
   [ "$rbad" = 0 ] || { BAND_WHY=request-malformed; return 1; }
   for rv in "$riss" "$rexp" "$rwa"; do band_num "$rv" || { BAND_WHY=request-malformed; return 1; }; done
   case "$rrsn" in window|manual) ;; *) BAND_WHY=request-malformed; return 1 ;; esac
-  case "$rhr" in ''|0|1) ;; *) BAND_WHY=request-malformed; return 1 ;; esac
+  for rv in "$rhr" "$rtilt"; do case "$rv" in ''|0|1) ;; *) BAND_WHY=request-malformed; return 1 ;; esac; done
   if [ "$rexp" -lt "$riss" ] || [ $((rexp - riss)) -gt "$BAND_TTL" ]; then BAND_WHY=request-malformed; return 1; fi
   bnow=$(date +%s)
   case "$bnow" in ''|*[!0-9]*) BAND_WHY=clock-invalid; return 1 ;; esac
@@ -449,7 +451,7 @@ band_request() { # consume (single use) and validate the request; sets WAKE_EPOC
   [ "$bnow" -le "$rexp" ] || { BAND_WHY=request-expired; return 1; }
   [ "$rwa" -ge $((bnow + BAND_MIN)) ] || { BAND_WHY=wake-too-near; return 1; }
   [ "$rwa" -le $((bnow + BAND_MAX)) ] || { BAND_WHY=wake-too-far; return 1; }
-  WAKE_EPOCH=$rwa; BAND_REASON=$rrsn; BAND_HR=$rhr; WAKEAFTER=$((rwa - bnow)); band_wait
+  WAKE_EPOCH=$rwa; BAND_REASON=$rrsn; BAND_HR=$rhr; BAND_TILT=$rtilt; WAKEAFTER=$((rwa - bnow)); band_wait
   say "band-request reason=$BAND_REASON issued=$riss expires=$rexp wake_epoch=$WAKE_EPOCH now=$bnow wake_after=${WAKEAFTER}s"
   return 0
 }
@@ -466,6 +468,13 @@ band_vi() { # varint as octal escapes (the exit hook's encoder)
   v=$1; o=
   while [ "$v" -ge 128 ]; do o="$o\\$(printf %03o $(( (v & 127) | 128 )))"; v=$(( v >> 7 )); done
   printf '%s' "$o\\$(printf %03o "$v")"
+}
+band_switch() { # band_switch <name> <switch id and value tag, octal> <0|1>: f372<name>.bin sets it; for 0 also the frame that undoes it and the marker word
+  printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010$2\\002\\010\\00$3" > "$W/f372$1.bin" || return 1
+  [ "$(wc -c < "$W/f372$1.bin")" -eq 14 ] || return 1
+  [ "$3" = 0 ] || return 0
+  printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010$2\\002\\010\\001" > "$W/f372${1}1.bin" || return 1
+  BAND_OFFM="$BAND_OFFM ${1}0"
 }
 band_frames() { # the three frames (372 battery, 373 NORMAL, 375 BAND) from the clock, the zone and the battery now
   bep=$(date +%s); bz=$(date +%z); bcap=$(rd "$SUP/battery/capacity")
@@ -486,18 +495,17 @@ band_frames() { # the three frames (372 battery, 373 NORMAL, 375 BAND) from the 
   printf "\\165\\001\\$(printf %03o $((bL + 2)))\\000\\022\\$(printf %03o $bL)$bsys" > "$W/f373.bin" || return 1
   printf "\\167\\001\\$(printf %03o $((bL + 4)))\\000\\010\\001\\022\\$(printf %03o $bL)$bsys" > "$W/f375.bin" || return 1
   [ "$(wc -c < "$W/f372.bin")" -eq $((bIL + 8)) ] && [ "$(wc -c < "$W/f373.bin")" -eq $((bL + 6)) ] && [ "$(wc -c < "$W/f375.bin")" -eq $((bL + 8)) ] || return 1
-  # the heart-rate switch (372 SET_SWITCH_CMD) is the MCU's one persisted switch: BAND follows it too
-  if [ -n "$BAND_HR" ]; then
-    printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010\\004\\052\\002\\010\\00$BAND_HR" > "$W/f372hr.bin" || return 1
-    [ "$(wc -c < "$W/f372hr.bin")" -eq 14 ] || return 1
-  fi
-  if [ "$BAND_HR" = 0 ]; then BAND_HRM=" hr0"; printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010\\004\\052\\002\\010\\001" > "$W/f372hr1.bin" || return 1; fi
-  say "band-frames epoch=$bep tz_min=$btz capacity=$bcap hr=${BAND_HR:-keep}"
+  # the heart-rate and wrist-lift switches (372 SET_SWITCH_CMD) are persisted by the MCU and NORMAL uses them too
+  BAND_OFFM=
+  if [ -n "$BAND_HR" ]; then band_switch hr '\004\052' "$BAND_HR" || return 1; fi
+  if [ -n "$BAND_TILT" ]; then band_switch tilt '\002\032' "$BAND_TILT" || return 1; fi
+  say "band-frames epoch=$bep tz_min=$btz capacity=$bcap hr=${BAND_HR:-keep} tilt=${BAND_TILT:-keep}"
   return 0
 }
-band_hr_restore() { # BAND_HR=0 turned the persisted switch off: put it back so NORMAL keeps recording; best effort, never fails
-  [ "$BAND_HR" = 0 ] || return 0
-  send hr372-restore "$W/f372hr1.bin" || say "hr-restore-failed"
+band_switch_restore() { # a switch this entry turned off goes back on: NORMAL needs heart rate and the wrist lift; best effort, never fails
+  for sw in $BAND_OFFM; do
+    send "${sw%0}372-restore" "$W/f372${sw%0}1.bin" || say "${sw%0}-restore-failed"
+  done
   return 0
 }
 band_abort() { # finish() calls this on every FAILED run: ONE short, stable reason line for the caller; best effort, never fails
@@ -517,7 +525,7 @@ band_abort() { # finish() calls this on every FAILED run: ONE short, stable reas
     dsmefeed-prepare-failed|dsmefeed-send-failed) btok=feed-not-accepted ;;
     dsmefeed-check-failed) case "$ALARM_WHY" in alarm-in-*) btok=alarm-too-close ;; *) btok=feed-not-accepted ;; esac ;;
     frames-build-failed) btok=frames-failed ;;
-    send-372-failed|send-hr372-failed|send-375-failed) btok=mcu-send-failed ;;
+    send-372-failed|send-hr372-failed|send-tilt372-failed|send-375-failed) btok=mcu-send-failed ;;
     write-disp_en-0-failed) btok=panel-off-failed ;;
     poweroff-command-failed) btok=poweroff-failed ;;
     *) btok=aborted ;;
@@ -531,7 +539,7 @@ ARMED=0
 ENTERED=0
 revert() {
   if [ "$ARMED" = 1 ] && [ "$ENTERED" != 1 ]; then
-    if send_normal rollback373 || reset_normal; then band_hr_restore; rm -f "$MARK"; say "rolled-back marker-removed"; else REV_OK=0; say "rollback-send-failed marker-kept"; fi
+    if send_normal rollback373 || reset_normal; then band_switch_restore; rm -f "$MARK"; say "rolled-back marker-removed"; else REV_OK=0; say "rollback-send-failed marker-kept"; fi
     echo 1 > "$DISP" 2>/dev/null
   fi
   if [ "$ENTERED" != 1 ]; then feed_rollback; unlock; fi
@@ -555,10 +563,11 @@ feed_prepare || fail dsmefeed-prepare-failed
 feed_send "$WAKEAFTER" || fail dsmefeed-send-failed
 feed_observe
 band_frames || fail frames-build-failed
-mkdir -p "$STATE" && echo "enter $(date +%s)$BAND_HRM" > "$MARK" && sync || fail marker-write-failed
+mkdir -p "$STATE" && echo "enter $(date +%s)$BAND_OFFM" > "$MARK" && sync || fail marker-write-failed
 ARMED=1
 send battery372 "$W/f372.bin" || fail send-372-failed
 if [ -n "$BAND_HR" ]; then send hr372 "$W/f372hr.bin" || fail send-hr372-failed; fi
+if [ -n "$BAND_TILT" ]; then send tilt372 "$W/f372tilt.bin" || fail send-tilt372-failed; fi
 send band375 "$W/f375.bin" || fail send-375-failed
 
 echo 0 > "$DISP" || fail write-disp_en-0-failed

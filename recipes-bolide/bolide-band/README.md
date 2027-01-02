@@ -24,3 +24,9 @@ Heart rate in BAND needs a sensor-hub firmware that records it; stock firmware
 turns it off. bolide-powerd only offers it when
 `/var/lib/bolide-power-saver/band-hr-ok` exists. This repository does not
 contain or flash any MCU firmware.
+
+The MCU lights the BAND face when the wrist is lifted. With "Wake on tilt" off
+in the BAND schedule the entry turns that off (`tilt=0` in the request) and only
+the side button lights it. Both switches are kept by the MCU, so the exit, or a
+rolled-back entry, turns back on what the entry turned off; the entry marker
+says which (`hr0`, `tilt0`).

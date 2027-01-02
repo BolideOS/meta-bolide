@@ -323,7 +323,12 @@ t_screen() {
     done
     below "slowest of 8 quick wakes" $worst_on 1200
     below "slowest of 8 quick screen-offs" $worst_off 1000
-    same "touch controller sleeps deeply when dark" 0 "$(cat /sys/bus/i2c/drivers/cyttsp5_i2c_adapter/*/easy_wakeup_enable 2>/dev/null)"
+    # Deep sleep, unless a tap on the dark screen has to wake the watch.
+    case "$(pcall GetDisplayState | tr -d ' \\')" in
+        *'"tap_enabled":true'*) easy=1 ;;
+        *) easy=0 ;;
+    esac
+    same "touch controller sleeps as tap to wake asks" $easy "$(cat /sys/bus/i2c/drivers/cyttsp5_i2c_adapter/*/easy_wakeup_enable 2>/dev/null)"
     sleep 2
     mark; son 1; swipe 160 330 160 60; same "touch works right after a wake" "0,1" "$(panel)"
     swipe 160 4 160 330

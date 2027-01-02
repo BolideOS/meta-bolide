@@ -8,7 +8,7 @@ SNS=/dev/snshub_data
 RESET=/sys/devices/platform/soc/soc:oppo,sensor-hub/reset
 ABIN=/system/bin
 FRAME=/tmp/bolide-band-exit.f373
-HRFRAME=/tmp/bolide-band-exit.f372hr
+SWFRAME=/tmp/bolide-band-exit.f372
 MIN_CLOCK=1767225600
 
 nap() { sleep "$1"; }
@@ -77,20 +77,20 @@ record_window() {
   fi
   return 0
 }
-# A window entered with the heart-rate switch off (marker "enter <epoch> hr0") left the MCU's one persisted switch at 0, and
-# the reset below boots NORMAL with it: turn it back on so NORMAL keeps recording.
+# A window entered with the heart-rate or wrist-lift switch off (marker "enter <epoch> hr0 tilt0") left the MCU's persisted
+# switch at 0, and the reset below boots NORMAL with it: turn it back on so NORMAL keeps recording and can wake on a lift.
 # Best effort, never fails the exit.
-hr_restore() {
+switch_restore() { # switch_restore <name> <switch id and value tag, octal>
   read -r _s _e _r < "$MARK" 2>/dev/null
-  case " $_r " in *" hr0 "*) ;; *) return 0 ;; esac
-  printf '\164\001\012\000\010\007\062\006\010\004\052\002\010\001' > "$HRFRAME" 2>/dev/null || { say "hr-restore ok=0"; return 0; }
+  case " $_r " in *" ${1}0 "*) ;; *) return 0 ;; esac
+  printf "\\164\\001\\012\\000\\010\\007\\062\\006\\010$2\\002\\010\\001" > "$SWFRAME" 2>/dev/null || { say "$1-restore ok=0"; return 0; }
   hn=0; hok=0
   while [ "$hn" -lt 4 ]; do
-    if is_sns && dd if="$HRFRAME" of="$SNS" bs=14 count=1 2>/dev/null; then hok=1; break; fi
+    if is_sns && dd if="$SWFRAME" of="$SNS" bs=14 count=1 2>/dev/null; then hok=1; break; fi
     hn=$((hn + 1)); nap 3
   done
-  rm -f "$HRFRAME"
-  say "hr-restore ok=$hok"
+  rm -f "$SWFRAME"
+  say "$1-restore ok=$hok"
   return 0
 }
 ensure_daemon 60 || { say "FAIL daemon-not-running"; exit 1; }
@@ -110,6 +110,6 @@ while [ "$n" -lt 12 ]; do
   if ensure_daemon 10 && try_send; then ok=1; break; fi
   n=$((n + 1)); nap 5
 done
-if [ "$ok" = 1 ]; then hr_restore; record_window; rm -f "$MARK"; say "PASS mcu-normal marker-removed"; exit 0; fi
+if [ "$ok" = 1 ]; then switch_restore hr '\004\052'; switch_restore tilt '\002\032'; record_window; rm -f "$MARK"; say "PASS mcu-normal marker-removed"; exit 0; fi
 say "FAIL 373-after-reset marker-kept"
 exit 1
